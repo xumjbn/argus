@@ -7,24 +7,10 @@ import (
 
 	"argus/internal/handler"
 	"argus/internal/model"
+	"argus/internal/scheduler"
 	"argus/internal/store"
 	"github.com/gin-gonic/gin"
 )
-
-// applyTrivyDBMirror 把「设置」里的 Trivy 漏洞库镜像注入进程环境，
-// 使后端启动后无需手动设 env，trivy 子进程即用可达镜像（规避 ghcr.io 被墙）。
-func applyTrivyDBMirror() {
-	var s model.Setting
-	if err := store.GlobalDB.First(&s, "key = ?", "trivy_db_repository").Error; err != nil || s.Value == "" {
-		return
-	}
-	if os.Getenv("TRIVY_DB_REPOSITORY") == "" {
-		os.Setenv("TRIVY_DB_REPOSITORY", s.Value)
-	}
-	if os.Getenv("TRIVY_JAVA_DB_REPOSITORY") == "" {
-		os.Setenv("TRIVY_JAVA_DB_REPOSITORY", strings.ReplaceAll(s.Value, "trivy-db", "trivy-java-db"))
-	}
-}
 
 func cors() gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -44,9 +30,24 @@ func cors() gin.HandlerFunc {
 	}
 }
 
+// applyTrivyDBMirror 把设置里的 Trivy 漏洞库镜像注入进程环境（规避 ghcr.io 被墙）
+func applyTrivyDBMirror() {
+	var s model.Setting
+	if err := store.GlobalDB.First(&s, "key = ?", "trivy_db_repository").Error; err != nil || s.Value == "" {
+		return
+	}
+	if os.Getenv("TRIVY_DB_REPOSITORY") == "" {
+		os.Setenv("TRIVY_DB_REPOSITORY", s.Value)
+	}
+	if os.Getenv("TRIVY_JAVA_DB_REPOSITORY") == "" {
+		os.Setenv("TRIVY_JAVA_DB_REPOSITORY", strings.ReplaceAll(s.Value, "trivy-db", "trivy-java-db"))
+	}
+}
+
 func main() {
 	store.InitDB()
 	applyTrivyDBMirror()
+	scheduler.Start(store.GlobalDB)
 
 	r := gin.Default()
 	r.Use(cors())
@@ -56,6 +57,11 @@ func main() {
 		api.GET("/dashboard/stats", handler.GetStats)
 		api.GET("/engines", handler.GetEngines)
 
+		api.GET("/profiles", handler.ListProfiles)
+		api.POST("/profiles", handler.CreateProfile)
+		api.PUT("/profiles/:id", handler.UpdateProfile)
+		api.DELETE("/profiles/:id", handler.DeleteProfile)
+
 		api.GET("/targets", handler.ListTargets)
 		api.POST("/targets", handler.CreateTarget)
 		api.PUT("/targets/:id", handler.UpdateTarget)
@@ -64,9 +70,11 @@ func main() {
 		api.GET("/scans", handler.ListScans)
 		api.POST("/scans", handler.CreateScan)
 		api.GET("/scans/:id", handler.GetScan)
-		api.GET("/scans/:id/findings", handler.GetScanFindings)
+		api.GET("/scans/:id/delta", handler.GetScanDelta)
 
 		api.GET("/findings", handler.ListFindings)
+		api.GET("/findings/trivyignore", handler.ExportTrivyignore)
+		api.POST("/findings/:id/triage", handler.TriageFinding)
 
 		api.GET("/settings", handler.GetSettings)
 		api.PUT("/settings", handler.UpdateSettings)

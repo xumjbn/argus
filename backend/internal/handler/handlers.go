@@ -2,9 +2,13 @@ package handler
 
 import (
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -16,24 +20,32 @@ import (
 	"gorm.io/gorm"
 )
 
-// ── 统一响应 ──────────────────────────────────────────────
-
 type JSONResponse struct {
 	Code    int         `json:"code"`
 	Message string      `json:"message"`
 	Data    interface{} `json:"data,omitempty"`
 }
 
-func ok(c *gin.Context, data interface{}) {
-	c.JSON(http.StatusOK, JSONResponse{Code: 200, Message: "success", Data: data})
+func ok(c *gin.Context, data interface{})           { c.JSON(http.StatusOK, JSONResponse{200, "success", data}) }
+func fail(c *gin.Context, code int, msg string)      { c.JSON(http.StatusOK, JSONResponse{code, msg, nil}) }
+
+func splitCSV(s string) []string {
+	out := []string{}
+	for _, p := range strings.Split(s, ",") {
+		if t := strings.TrimSpace(p); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
 }
-func fail(c *gin.Context, code int, msg string) {
-	c.JSON(http.StatusOK, JSONResponse{Code: code, Message: msg})
+
+func fingerprint(eng, class, identifier, pkg, location string) string {
+	h := sha1.Sum([]byte(eng + "|" + class + "|" + identifier + "|" + pkg + "|" + location))
+	return hex.EncodeToString(h[:])
 }
 
 // ── 引擎 ──────────────────────────────────────────────────
 
-// GetEngines 列出全部引擎及其可用性
 func GetEngines(c *gin.Context) {
 	var out []gin.H
 	for _, e := range engine.All() {
@@ -44,28 +56,77 @@ func GetEngines(c *gin.Context) {
 				kinds = append(kinds, k)
 			}
 		}
-		out = append(out, gin.H{
-			"key": e.Key(), "name": e.Name(), "category": e.Category(),
-			"requires": e.Requires(), "available": avail, "detail": detail, "supports": kinds,
-		})
+		out = append(out, gin.H{"key": e.Key(), "name": e.Name(), "category": e.Category(),
+			"requires": e.Requires(), "available": avail, "detail": detail, "supports": kinds})
 	}
 	ok(c, out)
+}
+
+// ── 扫描档案 ──────────────────────────────────────────────
+
+func ListProfiles(c *gin.Context) {
+	var ps []model.ScanProfile
+	store.GlobalDB.Order("builtin desc, id asc").Find(&ps)
+	ok(c, ps)
+}
+
+func CreateProfile(c *gin.Context) {
+	var p model.ScanProfile
+	if err := c.ShouldBindJSON(&p); err != nil {
+		fail(c, 400, err.Error())
+		return
+	}
+	if p.Name == "" {
+		fail(c, 400, "档案名称不能为空")
+		return
+	}
+	p.Builtin = false
+	if err := store.GlobalDB.Create(&p).Error; err != nil {
+		fail(c, 500, err.Error())
+		return
+	}
+	ok(c, p)
+}
+
+func UpdateProfile(c *gin.Context) {
+	id, _ := strconv.Atoi(c.Param("id"))
+	var p model.ScanProfile
+	if err := store.GlobalDB.First(&p, id).Error; err != nil {
+		fail(c, 404, "档案不存在")
+		return
+	}
+	if p.Builtin {
+		fail(c, 400, "内置档案不可修改，请另存为新档案")
+		return
+	}
+	if err := c.ShouldBindJSON(&p); err != nil {
+		fail(c, 400, err.Error())
+		return
+	}
+	store.GlobalDB.Save(&p)
+	ok(c, p)
+}
+
+func DeleteProfile(c *gin.Context) {
+	id, _ := strconv.Atoi(c.Param("id"))
+	var p model.ScanProfile
+	if store.GlobalDB.First(&p, id).Error == nil && p.Builtin {
+		fail(c, 400, "内置档案不可删除")
+		return
+	}
+	store.GlobalDB.Delete(&model.ScanProfile{}, id)
+	ok(c, nil)
 }
 
 // ── 目标 ──────────────────────────────────────────────────
 
 func ListTargets(c *gin.Context) {
-	db := store.GlobalDB
 	var ts []model.Target
-	if err := db.Order("id desc").Find(&ts).Error; err != nil {
-		fail(c, 500, err.Error())
-		return
-	}
+	store.GlobalDB.Order("id desc").Find(&ts)
 	ok(c, ts)
 }
 
 func CreateTarget(c *gin.Context) {
-	db := store.GlobalDB
 	var t model.Target
 	if err := c.ShouldBindJSON(&t); err != nil {
 		fail(c, 400, err.Error())
@@ -75,12 +136,11 @@ func CreateTarget(c *gin.Context) {
 		fail(c, 400, "名称、类型不能为空")
 		return
 	}
-	// k8s 目标地址可留空（表示整集群）；其余类型地址必填
 	if t.Address == "" && t.Kind != "k8s" {
 		fail(c, 400, "该类型的目标地址不能为空")
 		return
 	}
-	if err := db.Create(&t).Error; err != nil {
+	if err := store.GlobalDB.Create(&t).Error; err != nil {
 		fail(c, 500, err.Error())
 		return
 	}
@@ -88,10 +148,9 @@ func CreateTarget(c *gin.Context) {
 }
 
 func UpdateTarget(c *gin.Context) {
-	db := store.GlobalDB
 	id, _ := strconv.Atoi(c.Param("id"))
 	var t model.Target
-	if err := db.First(&t, id).Error; err != nil {
+	if err := store.GlobalDB.First(&t, id).Error; err != nil {
 		fail(c, 404, "目标不存在")
 		return
 	}
@@ -99,63 +158,53 @@ func UpdateTarget(c *gin.Context) {
 		fail(c, 400, err.Error())
 		return
 	}
-	if err := db.Save(&t).Error; err != nil {
-		fail(c, 500, err.Error())
-		return
-	}
+	store.GlobalDB.Save(&t)
 	ok(c, t)
 }
 
 func DeleteTarget(c *gin.Context) {
-	db := store.GlobalDB
 	id, _ := strconv.Atoi(c.Param("id"))
-	if err := db.Delete(&model.Target{}, id).Error; err != nil {
-		fail(c, 500, err.Error())
-		return
-	}
+	store.GlobalDB.Delete(&model.Target{}, id)
+	store.GlobalDB.Where("target_id = ?", id).Delete(&model.Finding{})
 	ok(c, nil)
 }
 
 // ── 扫描作业 ──────────────────────────────────────────────
 
 func ListScans(c *gin.Context) {
-	db := store.GlobalDB
 	var js []model.ScanJob
-	if err := db.Order("id desc").Limit(200).Find(&js).Error; err != nil {
-		fail(c, 500, err.Error())
-		return
+	q := store.GlobalDB.Order("id desc").Limit(200)
+	if t := c.Query("target_id"); t != "" {
+		q = q.Where("target_id = ?", t)
 	}
+	q.Find(&js)
 	ok(c, js)
 }
 
 func GetScan(c *gin.Context) {
-	db := store.GlobalDB
 	id, _ := strconv.Atoi(c.Param("id"))
 	var j model.ScanJob
-	if err := db.First(&j, id).Error; err != nil {
+	if err := store.GlobalDB.First(&j, id).Error; err != nil {
 		fail(c, 404, "作业不存在")
 		return
 	}
 	ok(c, j)
 }
 
-func GetScanFindings(c *gin.Context) {
-	db := store.GlobalDB
-	id, _ := strconv.Atoi(c.Param("id"))
-	var fs []model.Finding
-	if err := db.Where("job_id = ?", id).Order("id asc").Find(&fs).Error; err != nil {
-		fail(c, 500, err.Error())
-		return
-	}
-	ok(c, fs)
+type scanConfig struct {
+	Scanners      []string `json:"scanners"`
+	Severities    []string `json:"severities"`
+	IgnoreUnfixed bool     `json:"ignore_unfixed"`
 }
 
 type createScanReq struct {
-	TargetID uint     `json:"target_id"`
-	Engines  []string `json:"engines"`
+	TargetID      uint     `json:"target_id"`
+	ProfileID     *uint    `json:"profile_id"`
+	Scanners      []string `json:"scanners"`
+	Severities    []string `json:"severities"`
+	IgnoreUnfixed *bool    `json:"ignore_unfixed"`
 }
 
-// CreateScan 创建并异步启动一次扫描作业
 func CreateScan(c *gin.Context) {
 	db := store.GlobalDB
 	var req createScanReq
@@ -169,112 +218,202 @@ func CreateScan(c *gin.Context) {
 		return
 	}
 
-	// 未指定引擎时，自动选择「可用且支持该目标类型」的引擎
-	keys := req.Engines
-	if len(keys) == 0 {
-		for _, e := range engine.All() {
-			if avail, _ := e.Available(); avail && e.Supports(target.Kind) {
-				keys = append(keys, e.Key())
-			}
+	// 解析配置：档案为基线，请求字段可覆盖
+	cfg := scanConfig{Scanners: []string{"vuln"}}
+	var profileName string
+	var profileID *uint
+	if req.ProfileID != nil {
+		var p model.ScanProfile
+		if db.First(&p, *req.ProfileID).Error == nil {
+			profileName, profileID = p.Name, req.ProfileID
+			cfg.Scanners = splitCSV(p.Scanners)
+			cfg.Severities = splitCSV(p.Severities)
+			cfg.IgnoreUnfixed = p.IgnoreUnfixed
 		}
 	}
-	if len(keys) == 0 {
-		fail(c, 400, "没有可用于该目标类型的引擎")
+	if len(req.Scanners) > 0 {
+		cfg.Scanners = req.Scanners
+	}
+	if req.Severities != nil {
+		cfg.Severities = req.Severities
+	}
+	if req.IgnoreUnfixed != nil {
+		cfg.IgnoreUnfixed = *req.IgnoreUnfixed
+	}
+	if len(cfg.Scanners) == 0 {
+		cfg.Scanners = []string{"vuln"}
+	}
+
+	if eng, found := engine.Get("trivy"); found {
+		if avail, detail := eng.Available(); !avail {
+			fail(c, 400, "Trivy 不可用："+detail)
+			return
+		}
+	}
+	if !kindSupported(target.Kind) {
+		fail(c, 400, "Trivy 不支持该目标类型（镜像/文件系统/k8s）")
 		return
 	}
 
+	cfgJSON, _ := json.Marshal(cfg)
 	job := model.ScanJob{
-		TargetID: target.ID, TargetName: target.Name, TargetKind: target.Kind,
-		Address: target.Address, Engines: strings.Join(keys, ","), Status: "pending",
+		TargetID: target.ID, TargetName: target.Name, TargetKind: target.Kind, Address: target.Address,
+		Engine: "trivy", ProfileID: profileID, ProfileName: profileName, ConfigJSON: string(cfgJSON), Status: "pending",
 	}
 	if err := db.Create(&job).Error; err != nil {
 		fail(c, 500, err.Error())
 		return
 	}
-	go runScan(db, job.ID, target, keys)
+	go runScan(db, job.ID, target, cfg)
 	ok(c, job)
 }
 
-// runScan 后台执行：依次调用各引擎，归一化入库并更新作业状态
-func runScan(db *gorm.DB, jobID uint, target model.Target, keys []string) {
+// kindSupported 限定 Trivy 支持的目标类型
+func kindSupported(kind string) bool {
+	switch kind {
+	case engine.KindImage, engine.KindFilesystem, engine.KindK8s:
+		return true
+	}
+	return false
+}
+
+func runScan(db *gorm.DB, jobID uint, target model.Target, cfg scanConfig) {
 	defer func() {
 		if r := recover(); r != nil {
-			log.Printf("Argus: scan job %d PANIC: %v", jobID, r)
+			log.Printf("Argus: scan %d PANIC: %v", jobID, r)
 			now := time.Now()
 			db.Model(&model.ScanJob{}).Where("id = ?", jobID).Updates(map[string]interface{}{
-				"status": "failed", "finished_at": &now,
-				"summary": fmt.Sprintf("扫描内部错误并已中止: %v", r),
-			})
+				"status": "failed", "finished_at": &now, "summary": fmt.Sprintf("扫描内部错误并中止: %v", r)})
 		}
 	}()
 
 	start := time.Now()
-	db.Model(&model.ScanJob{}).Where("id = ?", jobID).Updates(map[string]interface{}{
-		"status": "running", "started_at": &start,
-	})
+	db.Model(&model.ScanJob{}).Where("id = ?", jobID).Updates(map[string]interface{}{"status": "running", "started_at": &start})
 
-	et := engine.Target{Kind: target.Kind, Address: target.Address, KubeContext: target.KubeContext}
+	et := engine.Target{
+		Kind: target.Kind, Address: target.Address, KubeContext: target.KubeContext,
+		Scanners: cfg.Scanners, Severities: cfg.Severities, IgnoreUnfixed: cfg.IgnoreUnfixed,
+	}
 	if kc := getSetting(db, "kubeconfig"); kc != "" {
 		et.Kubeconfig = kc
 	}
 
-	var logBuf strings.Builder
-	counts := map[string]int{}
+	eng, _ := engine.Get("trivy")
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	res, err := runOne(ctx, eng, et)
+	cancel()
+	now := time.Now()
+	if err != nil {
+		db.Model(&model.ScanJob{}).Where("id = ?", jobID).Updates(map[string]interface{}{
+			"status": "failed", "finished_at": &now, "summary": "扫描失败: " + err.Error(), "log": res.Log})
+		return
+	}
+
+	// ── 去重 / 跟踪 / 分诊保留 ──
+	var existing []model.Finding
+	db.Where("target_id = ?", target.ID).Find(&existing)
+	byFP := map[string]*model.Finding{}
+	for i := range existing {
+		byFP[existing[i].Fingerprint] = &existing[i]
+	}
+
+	seen := map[string]bool{}
+	newCount := 0
+	cnt := map[string]int{}     // severity
+	classCnt := map[string]int{} // class
+	fixable := 0
 	total := 0
 
-	for _, key := range keys {
-		e, found := engine.Get(key)
-		if !found {
-			logBuf.WriteString("跳过未知引擎: " + key + "\n")
+	for _, f := range res.Findings {
+		fp := fingerprint(eng.Key(), f.Class, f.Identifier, f.Package, f.Location)
+		if seen[fp] {
 			continue
 		}
-		if avail, detail := e.Available(); !avail {
-			logBuf.WriteString(fmt.Sprintf("[%s] 不可用：%s\n", e.Name(), detail))
-			continue
+		seen[fp] = true
+		total++
+		cnt[f.Severity]++
+		classCnt[f.Class]++
+		isFixable := f.FixedVersion != ""
+		if isFixable {
+			fixable++
 		}
-		if !e.Supports(target.Kind) {
-			logBuf.WriteString(fmt.Sprintf("[%s] 不支持目标类型 %s，跳过\n", e.Name(), target.Kind))
-			continue
+		pkgLabel := f.Package
+		if f.InstalledVersion != "" {
+			pkgLabel = f.Package + "@" + f.InstalledVersion
 		}
 
-		logBuf.WriteString(fmt.Sprintf("\n===== %s =====\n", e.Name()))
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
-		res, err := runOne(ctx, e, et)
-		cancel()
-		if err != nil {
-			logBuf.WriteString(fmt.Sprintf("[%s] 执行出错: %v\n", e.Name(), err))
-			continue
-		}
-		logBuf.WriteString(res.Log + "\n" + res.Summary + "\n")
-
-		for _, f := range res.Findings {
-			sev := f.Severity
-			if sev == "" {
-				sev = engine.SevUnknown
+		if ex, found := byFP[fp]; found {
+			ex.Severity = f.Severity
+			ex.CVSSScore = f.CVSSScore
+			ex.CVSSVector = f.CVSSVector
+			ex.Title = f.Title
+			ex.Package = pkgLabel
+			ex.InstalledVersion = f.InstalledVersion
+			ex.FixedVersion = f.FixedVersion
+			ex.Fixable = isFixable
+			ex.Description = f.Description
+			ex.Fix = f.Fix
+			ex.Reference = f.Reference
+			ex.LastSeen = now
+			ex.LastJobID = jobID
+			ex.TimesSeen++
+			if ex.Status == model.StatusFixed { // 之前判定已修复，又出现 → 重新打开
+				ex.Status = model.StatusOpen
+				ex.ResolvedAt = nil
+				newCount++
 			}
+			db.Save(ex)
+		} else {
 			db.Create(&model.Finding{
-				JobID: jobID, TargetID: target.ID, Engine: e.Key(), Severity: sev,
-				Title: f.Title, Identifier: f.Identifier, Package: f.Package, Location: f.Location,
-				Description: f.Description, Fix: f.Fix, Reference: f.Reference, CreatedAt: time.Now(),
+				TargetID: target.ID, Fingerprint: fp, Engine: eng.Key(), Class: f.Class, Severity: f.Severity,
+				CVSSScore: f.CVSSScore, CVSSVector: f.CVSSVector,
+				Title: f.Title, Identifier: f.Identifier, Package: pkgLabel, InstalledVersion: f.InstalledVersion,
+				FixedVersion: f.FixedVersion, Fixable: isFixable, Location: f.Location, Description: f.Description,
+				Fix: f.Fix, Reference: f.Reference, Status: model.StatusOpen, TimesSeen: 1,
+				FirstSeen: now, LastSeen: now, LastJobID: jobID,
 			})
-			counts[sev]++
-			total++
+			newCount++
 		}
 	}
 
-	now := time.Now()
-	summary := fmt.Sprintf("完成：共 %d 项（严重 %d / 高 %d / 中 %d / 低 %d / 信息 %d），耗时 %.0fs",
-		total, counts[engine.SevCritical], counts[engine.SevHigh], counts[engine.SevMedium],
-		counts[engine.SevLow], counts[engine.SevInfo], now.Sub(start).Seconds())
+	// 自动判定已修复：之前 open、本次未再出现 → fixed。
+	// 但仅在「本次扫描覆盖到的范围内」判定，避免窄档案（如只扫密钥/只扫高危）误把范围外的漏洞标成已修复。
+	scannedClasses := map[string]bool{}
+	for _, s := range cfg.Scanners {
+		scannedClasses[s] = true // scanner key 与 class 同名：vuln/misconfig/secret/license
+	}
+	sevSet := map[string]bool{}
+	for _, s := range cfg.Severities {
+		sevSet[strings.ToLower(s)] = true
+	}
+	resolvedCount := 0
+	for _, ex := range existing {
+		if seen[ex.Fingerprint] || ex.Status != model.StatusOpen {
+			continue
+		}
+		if !scannedClasses[ex.Class] {
+			continue // 本次未扫该类别
+		}
+		if len(sevSet) > 0 && !sevSet[ex.Severity] {
+			continue // 本次未覆盖该严重度
+		}
+		db.Model(&model.Finding{}).Where("id = ?", ex.ID).Updates(map[string]interface{}{"status": model.StatusFixed, "resolved_at": &now})
+		resolvedCount++
+	}
+
+	summary := fmt.Sprintf("完成：%d 项（严重 %d / 高 %d / 中 %d / 低 %d）｜可修复 %d ｜本次新增 %d ｜已修复 %d ｜耗时 %.0fs",
+		total, cnt[engine.SevCritical], cnt[engine.SevHigh], cnt[engine.SevMedium], cnt[engine.SevLow],
+		fixable, newCount, resolvedCount, now.Sub(start).Seconds())
 	db.Model(&model.ScanJob{}).Where("id = ?", jobID).Updates(map[string]interface{}{
-		"status": "completed", "finished_at": &now, "summary": summary, "log": logBuf.String(),
-		"total": total, "critical": counts[engine.SevCritical], "high": counts[engine.SevHigh],
-		"medium": counts[engine.SevMedium], "low": counts[engine.SevLow], "info": counts[engine.SevInfo],
+		"status": "completed", "finished_at": &now, "summary": summary, "log": res.Log,
+		"total": total, "critical": cnt[engine.SevCritical], "high": cnt[engine.SevHigh],
+		"medium": cnt[engine.SevMedium], "low": cnt[engine.SevLow], "info": cnt[engine.SevInfo],
+		"vuln_count": classCnt["vuln"], "misconfig_count": classCnt["misconfig"], "secret_count": classCnt["secret"],
+		"fixable_count": fixable, "new_count": newCount, "resolved_count": resolvedCount,
 	})
-	log.Printf("Argus: scan job %d done — %s", jobID, summary)
+	log.Printf("Argus: scan %d done — %s", jobID, summary)
 }
 
-// runOne 单引擎执行 + panic 隔离，避免单个引擎崩溃影响整轮
 func runOne(ctx context.Context, e engine.Engine, t engine.Target) (res engine.Result, err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -284,32 +423,145 @@ func runOne(ctx context.Context, e engine.Engine, t engine.Target) (res engine.R
 	return e.Scan(ctx, t)
 }
 
-// ── 发现 ──────────────────────────────────────────────────
+// RunProfileScan 供定时调度器调用：用指定档案（nil 则默认仅 vuln）对目标发起一次扫描
+func RunProfileScan(db *gorm.DB, target model.Target, profileID *uint) (uint, error) {
+	cfg := scanConfig{Scanners: []string{"vuln"}}
+	var profileName string
+	var pid *uint
+	if profileID != nil {
+		var p model.ScanProfile
+		if db.First(&p, *profileID).Error == nil {
+			profileName, pid = p.Name, profileID
+			cfg.Scanners = splitCSV(p.Scanners)
+			cfg.Severities = splitCSV(p.Severities)
+			cfg.IgnoreUnfixed = p.IgnoreUnfixed
+		}
+	}
+	if len(cfg.Scanners) == 0 {
+		cfg.Scanners = []string{"vuln"}
+	}
+	if !kindSupported(target.Kind) {
+		return 0, fmt.Errorf("不支持的目标类型")
+	}
+	if eng, found := engine.Get("trivy"); found {
+		if avail, _ := eng.Available(); !avail {
+			return 0, fmt.Errorf("trivy 不可用")
+		}
+	}
+	cfgJSON, _ := json.Marshal(cfg)
+	job := model.ScanJob{TargetID: target.ID, TargetName: target.Name, TargetKind: target.Kind, Address: target.Address,
+		Engine: "trivy", ProfileID: pid, ProfileName: profileName, ConfigJSON: string(cfgJSON), Status: "pending"}
+	if err := db.Create(&job).Error; err != nil {
+		return 0, err
+	}
+	go runScan(db, job.ID, target, cfg)
+	return job.ID, nil
+}
 
-func ListFindings(c *gin.Context) {
-	db := store.GlobalDB
-	q := db.Model(&model.Finding{}).Order("id desc")
-	if s := c.Query("severity"); s != "" {
-		q = q.Where("severity = ?", s)
-	}
-	if e := c.Query("engine"); e != "" {
-		q = q.Where("engine = ?", e)
-	}
-	if t := c.Query("target_id"); t != "" {
-		q = q.Where("target_id = ?", t)
-	}
-	if j := c.Query("job_id"); j != "" {
-		q = q.Where("job_id = ?", j)
-	}
-	var fs []model.Finding
-	if err := q.Limit(1000).Find(&fs).Error; err != nil {
-		fail(c, 500, err.Error())
+// GetScanDelta 返回某次扫描相对上次的变化：本次新增 / 本次判定已修复
+func GetScanDelta(c *gin.Context) {
+	id, _ := strconv.Atoi(c.Param("id"))
+	var job model.ScanJob
+	if err := store.GlobalDB.First(&job, id).Error; err != nil {
+		fail(c, 404, "作业不存在")
 		return
 	}
+	newF, resF := []model.Finding{}, []model.Finding{}
+	if job.StartedAt != nil {
+		store.GlobalDB.Where("target_id = ? AND last_job_id = ? AND first_seen >= ?", job.TargetID, id, job.StartedAt).
+			Order("cvss_score desc").Find(&newF)
+		end := job.FinishedAt
+		if end == nil {
+			now := time.Now()
+			end = &now
+		}
+		store.GlobalDB.Where("target_id = ? AND resolved_at >= ? AND resolved_at <= ?", job.TargetID, job.StartedAt, end).
+			Find(&resF)
+	}
+	ok(c, gin.H{"new": newF, "resolved": resF})
+}
+
+// ── 发现（被跟踪实体）+ 分诊 ──────────────────────────────
+
+func ListFindings(c *gin.Context) {
+	q := store.GlobalDB.Model(&model.Finding{}).Order("CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 WHEN 'info' THEN 4 ELSE 5 END, cvss_score desc, id desc")
+	for _, f := range []string{"target_id", "status", "severity", "class", "engine"} {
+		if v := c.Query(f); v != "" {
+			q = q.Where(f+" = ?", v)
+		}
+	}
+	if v := c.Query("fixable"); v != "" {
+		q = q.Where("fixable = ?", v == "true" || v == "1")
+	}
+	if v := c.Query("q"); v != "" {
+		q = q.Where("title LIKE ? OR identifier LIKE ? OR package LIKE ?", "%"+v+"%", "%"+v+"%", "%"+v+"%")
+	}
+	var fs []model.Finding
+	q.Limit(2000).Find(&fs)
 	ok(c, fs)
 }
 
+type triageReq struct {
+	Status string `json:"status"`
+	Note   string `json:"note"`
+}
+
+func TriageFinding(c *gin.Context) {
+	id, _ := strconv.Atoi(c.Param("id"))
+	var req triageReq
+	if err := c.ShouldBindJSON(&req); err != nil {
+		fail(c, 400, err.Error())
+		return
+	}
+	switch req.Status {
+	case model.StatusOpen, model.StatusFalsePositive, model.StatusAccepted, model.StatusFixed:
+	default:
+		fail(c, 400, "无效的状态")
+		return
+	}
+	var f model.Finding
+	if err := store.GlobalDB.First(&f, id).Error; err != nil {
+		fail(c, 404, "发现项不存在")
+		return
+	}
+	f.Status = req.Status
+	f.Note = req.Note
+	if req.Status != model.StatusFixed {
+		f.ResolvedAt = nil
+	}
+	store.GlobalDB.Save(&f)
+	ok(c, f)
+}
+
+// ExportTrivyignore 把某目标被标记为「误报」的漏洞导出为 .trivyignore，供 CI 抑制
+func ExportTrivyignore(c *gin.Context) {
+	tid := c.Query("target_id")
+	var fs []model.Finding
+	q := store.GlobalDB.Where("status = ?", model.StatusFalsePositive)
+	if tid != "" {
+		q = q.Where("target_id = ?", tid)
+	}
+	q.Find(&fs)
+
+	var b strings.Builder
+	b.WriteString("# Generated by Argus — false-positive findings\n")
+	for _, f := range fs {
+		if f.Identifier == "" {
+			continue
+		}
+		note := f.Note
+		if note == "" {
+			note = f.Title
+		}
+		fmt.Fprintf(&b, "# %s (%s) — %s\n%s\n", f.Title, f.Package, note, f.Identifier)
+	}
+	c.Header("Content-Disposition", "attachment; filename=.trivyignore")
+	c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(b.String()))
+}
+
 // ── 仪表盘 ────────────────────────────────────────────────
+
+func round1(x float64) float64 { return float64(int(x*10+0.5)) / 10 }
 
 func GetStats(c *gin.Context) {
 	db := store.GlobalDB
@@ -318,35 +570,114 @@ func GetStats(c *gin.Context) {
 	db.Model(&model.ScanJob{}).Count(&jobs)
 	db.Model(&model.ScanJob{}).Where("status = ?", "running").Count(&running)
 
-	sev := map[string]int64{}
-	for _, s := range []string{engine.SevCritical, engine.SevHigh, engine.SevMedium, engine.SevLow, engine.SevInfo, engine.SevUnknown} {
+	status := map[string]int64{}
+	for _, s := range []string{model.StatusOpen, model.StatusFalsePositive, model.StatusAccepted, model.StatusFixed} {
 		var n int64
-		db.Model(&model.Finding{}).Where("severity = ?", s).Count(&n)
-		sev[s] = n
+		db.Model(&model.Finding{}).Where("status = ?", s).Count(&n)
+		status[s] = n
 	}
-	var totalFindings int64
-	db.Model(&model.Finding{}).Count(&totalFindings)
 
-	enginesAvail := 0
-	for _, e := range engine.All() {
-		if a, _ := e.Available(); a {
-			enginesAvail++
+	// 一次性拉取 open 发现，聚合严重度/类别/可修复/风险评分/Top 资产
+	var open []model.Finding
+	db.Where("status = ?", model.StatusOpen).Find(&open)
+
+	severity := map[string]int64{}
+	for _, s := range []string{engine.SevCritical, engine.SevHigh, engine.SevMedium, engine.SevLow, engine.SevInfo, engine.SevUnknown} {
+		severity[s] = 0
+	}
+	class := map[string]int64{"vuln": 0, "misconfig": 0, "secret": 0}
+	weight := map[string]float64{engine.SevCritical: 10, engine.SevHigh: 5, engine.SevMedium: 2, engine.SevLow: 0.5, engine.SevInfo: 0.1, engine.SevUnknown: 0.5}
+
+	type agg struct {
+		Crit, High, Med, Low int
+		Risk, MaxCVSS        float64
+	}
+	per := map[uint]*agg{}
+	var fixableOpen int64
+	penalty := 0.0
+	for _, f := range open {
+		severity[f.Severity]++
+		if _, has := class[f.Class]; has {
+			class[f.Class]++
+		}
+		if f.Fixable {
+			fixableOpen++
+		}
+		w := weight[f.Severity]
+		if w == 0 {
+			w = 0.5
+		}
+		if f.CVSSScore > 0 {
+			w *= 1 + f.CVSSScore/10.0
+		}
+		penalty += w
+		a := per[f.TargetID]
+		if a == nil {
+			a = &agg{}
+			per[f.TargetID] = a
+		}
+		switch f.Severity {
+		case engine.SevCritical:
+			a.Crit++
+		case engine.SevHigh:
+			a.High++
+		case engine.SevMedium:
+			a.Med++
+		case engine.SevLow:
+			a.Low++
+		}
+		a.Risk += w
+		if f.CVSSScore > a.MaxCVSS {
+			a.MaxCVSS = f.CVSSScore
 		}
 	}
+	posture := int(100.0*100.0/(100.0+penalty) + 0.5) // 平滑衰减：无漏洞=100，越多越低
 
-	ok(c, gin.H{
-		"targets": targets, "jobs": jobs, "running": running,
-		"findings": totalFindings, "severity": sev,
-		"engines_total": len(engine.All()), "engines_available": enginesAvail,
-	})
+	var tlist []model.Target
+	db.Find(&tlist)
+	tname := map[uint]string{}
+	for _, t := range tlist {
+		tname[t.ID] = t.Name
+	}
+	type topT struct {
+		TargetID uint    `json:"target_id"`
+		Name     string  `json:"name"`
+		Critical int     `json:"critical"`
+		High     int     `json:"high"`
+		Medium   int     `json:"medium"`
+		Low      int     `json:"low"`
+		Risk     float64 `json:"risk"`
+		MaxCVSS  float64 `json:"max_cvss"`
+	}
+	tops := []topT{}
+	for id, a := range per {
+		tops = append(tops, topT{id, tname[id], a.Crit, a.High, a.Med, a.Low, round1(a.Risk), a.MaxCVSS})
+	}
+	sort.Slice(tops, func(i, j int) bool { return tops[i].Risk > tops[j].Risk })
+	if len(tops) > 6 {
+		tops = tops[:6]
+	}
+
+	// 趋势：最近 12 次已完成作业（按时间升序）
+	var recent []model.ScanJob
+	db.Where("status = ?", "completed").Order("id desc").Limit(12).Find(&recent)
+	trend := []gin.H{}
+	for i := len(recent) - 1; i >= 0; i-- {
+		j := recent[i]
+		trend = append(trend, gin.H{"at": j.FinishedAt, "total": j.Total, "critical": j.Critical, "high": j.High, "target": j.TargetName})
+	}
+
+	ok(c, gin.H{"targets": targets, "jobs": jobs, "running": running,
+		"status": status, "severity": severity, "class": class,
+		"open_total": status[model.StatusOpen], "fixable_open": fixableOpen,
+		"posture": posture, "top_targets": tops, "trend": trend})
 }
 
 // ── 设置 ──────────────────────────────────────────────────
 
 func GetSettings(c *gin.Context) {
-	db := store.GlobalDB
 	var ss []model.Setting
-	db.Find(&ss)
+	store.GlobalDB.Find(&ss)
 	m := map[string]string{}
 	for _, s := range ss {
 		m[s.Key] = s.Value
@@ -355,7 +686,6 @@ func GetSettings(c *gin.Context) {
 }
 
 func UpdateSettings(c *gin.Context) {
-	db := store.GlobalDB
 	var payload map[string]string
 	if err := c.ShouldBindJSON(&payload); err != nil {
 		fail(c, 400, "参数格式错误")
@@ -364,10 +694,10 @@ func UpdateSettings(c *gin.Context) {
 	now := time.Now()
 	for k, v := range payload {
 		var ex model.Setting
-		if db.First(&ex, "key = ?", k).Error == nil {
-			db.Model(&ex).Updates(map[string]interface{}{"value": v, "updated_at": now})
+		if store.GlobalDB.First(&ex, "key = ?", k).Error == nil {
+			store.GlobalDB.Model(&ex).Updates(map[string]interface{}{"value": v, "updated_at": now})
 		} else {
-			db.Create(&model.Setting{Key: k, Value: v, UpdatedAt: now})
+			store.GlobalDB.Create(&model.Setting{Key: k, Value: v, UpdatedAt: now})
 		}
 	}
 	ok(c, gin.H{"updated": len(payload)})

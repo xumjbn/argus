@@ -52,6 +52,23 @@ export const severityMeta: Record<string, { label: string; color: string }> = {
 };
 export const SEVERITY_ORDER = ['critical', 'high', 'medium', 'low', 'info', 'unknown'] as const;
 
+// 分诊状态色板（与后端一致：open|false_positive|accepted|fixed）
+export const statusMeta: Record<string, { label: string; color: string }> = {
+  open: { label: '待处理', color: '#dc2626' },
+  false_positive: { label: '误报', color: '#64748b' },
+  accepted: { label: '已接受', color: '#7c3aed' },
+  fixed: { label: '已修复', color: '#16a34a' },
+};
+export const STATUS_ORDER = ['open', 'false_positive', 'accepted', 'fixed'] as const;
+
+// 发现类别（vuln|misconfig|secret|license）
+export const classMeta: Record<string, { label: string; color: string }> = {
+  vuln: { label: '漏洞', color: 'volcano' },
+  misconfig: { label: '配置', color: 'gold' },
+  secret: { label: '密钥', color: 'magenta' },
+  license: { label: '许可', color: 'blue' },
+};
+
 export const cardStyle: CSSProperties = {
   background: palette.surface,
   border: `1px solid ${palette.border}`,

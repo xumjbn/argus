@@ -8,6 +8,7 @@ import {
   BugOutlined,
   ApiOutlined,
   SettingOutlined,
+  ProfileOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
 } from '@ant-design/icons';
@@ -20,6 +21,7 @@ const Targets = lazy(() => import('./pages/Targets').then((m) => ({ default: m.T
 const Scans = lazy(() => import('./pages/Scans').then((m) => ({ default: m.Scans })));
 const Findings = lazy(() => import('./pages/Findings').then((m) => ({ default: m.Findings })));
 const Engines = lazy(() => import('./pages/Engines').then((m) => ({ default: m.Engines })));
+const Profiles = lazy(() => import('./pages/Profiles').then((m) => ({ default: m.Profiles })));
 const Settings = lazy(() => import('./pages/Settings').then((m) => ({ default: m.Settings })));
 
 const { Sider, Content } = Layout;
@@ -36,16 +38,17 @@ const COLLAPSED = 76;
 const navItems = [
   { key: '/', icon: <DashboardOutlined style={{ fontSize: 16 }} />, label: '控制台' },
   { key: '/targets', icon: <AimOutlined style={{ fontSize: 16 }} />, label: '扫描目标' },
+  { key: '/profiles', icon: <ProfileOutlined style={{ fontSize: 16 }} />, label: '扫描档案' },
   { key: '/scans', icon: <SafetyCertificateOutlined style={{ fontSize: 16 }} />, label: '扫描作业' },
-  { key: '/findings', icon: <BugOutlined style={{ fontSize: 16 }} />, label: '漏洞发现' },
+  { key: '/findings', icon: <BugOutlined style={{ fontSize: 16 }} />, label: '漏洞分诊' },
   { key: '/engines', icon: <ApiOutlined style={{ fontSize: 16 }} />, label: '扫描引擎' },
   { key: '/settings', icon: <SettingOutlined style={{ fontSize: 16 }} />, label: '系统设置' },
 ];
 
 const groupedItems: MenuProps['items'] = [
   { type: 'group', label: '概览', children: [navItems[0]] },
-  { type: 'group', label: '扫描中心', children: [navItems[1], navItems[2], navItems[3]] },
-  { type: 'group', label: '引擎与系统', children: [navItems[4], navItems[5]] },
+  { type: 'group', label: '扫描中心', children: [navItems[1], navItems[2], navItems[3], navItems[4]] },
+  { type: 'group', label: '引擎与系统', children: [navItems[5], navItems[6]] },
 ];
 
 const AppLayout: React.FC = () => {
@@ -187,6 +190,7 @@ const AppLayout: React.FC = () => {
               <Routes>
                 <Route path="/" element={<Dashboard />} />
                 <Route path="/targets" element={<Targets />} />
+                <Route path="/profiles" element={<Profiles />} />
                 <Route path="/scans" element={<Scans />} />
                 <Route path="/findings" element={<Findings />} />
                 <Route path="/engines" element={<Engines />} />

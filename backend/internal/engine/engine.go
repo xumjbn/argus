@@ -32,18 +32,28 @@ type Target struct {
 	Address     string
 	KubeContext string
 	Kubeconfig  string // 可选：自定义 kubeconfig 路径
+
+	// Trivy 深度配置（其它引擎忽略）
+	Scanners      []string // vuln,misconfig,secret,license
+	Severities    []string // CRITICAL,HIGH,MEDIUM,LOW,UNKNOWN（空=全部）
+	IgnoreUnfixed bool
 }
 
 // Finding 引擎产出的归一化发现
 type Finding struct {
-	Severity    string
-	Title       string
-	Identifier  string // CVE / 规则 ID
-	Package     string
-	Location    string
-	Description string
-	Fix         string
-	Reference   string
+	Severity         string
+	CVSSScore        float64
+	CVSSVector       string
+	Class            string // vuln | misconfig | secret | license
+	Title            string
+	Identifier       string // CVE / 规则 ID
+	Package          string
+	InstalledVersion string
+	FixedVersion     string
+	Location         string
+	Description      string
+	Fix              string
+	Reference        string
 }
 
 // Result 单引擎一次扫描的结果

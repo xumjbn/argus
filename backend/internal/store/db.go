@@ -4,7 +4,7 @@ import (
 	"log"
 
 	"argus/internal/model"
-	"github.com/glebarez/sqlite" // 纯 Go SQLite 驱动（无需 cgo / gcc）
+	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
@@ -22,6 +22,7 @@ func InitDB() *gorm.DB {
 
 	if err := db.AutoMigrate(
 		&model.Target{},
+		&model.ScanProfile{},
 		&model.ScanJob{},
 		&model.Finding{},
 		&model.Setting{},
@@ -30,16 +31,15 @@ func InitDB() *gorm.DB {
 	}
 
 	GlobalDB = db
-	seedDefaults(db)
+	seedSettings(db)
+	seedProfiles(db)
 	return db
 }
 
-func seedDefaults(db *gorm.DB) {
+func seedSettings(db *gorm.DB) {
 	defaults := map[string]string{
-		"kubeconfig":     "", // 留空使用默认 ~/.kube/config
-		"max_concurrent": "2",
-		"openvas_url":    "", // Greenbone GVMD/GMP 端点（留空表示未配置）
-		// Trivy 漏洞库镜像：默认 ghcr.io 在部分网络被墙，改用 AWS ECR 公共镜像（可在设置中改回或换源）
+		"kubeconfig":          "",
+		"openvas_url":         "",
 		"trivy_db_repository": "public.ecr.aws/aquasecurity/trivy-db",
 	}
 	for k, v := range defaults {
@@ -47,6 +47,24 @@ func seedDefaults(db *gorm.DB) {
 		db.Model(&model.Setting{}).Where("key = ?", k).Count(&n)
 		if n == 0 {
 			db.Create(&model.Setting{Key: k, Value: v})
+		}
+	}
+}
+
+// seedProfiles 写入内置扫描档案（决定「扫哪些漏洞」）
+func seedProfiles(db *gorm.DB) {
+	presets := []model.ScanProfile{
+		{Name: "高危可修复", Description: "只报有修复版本的高危/严重漏洞——优先修复清单", Scanners: "vuln", Severities: "CRITICAL,HIGH", IgnoreUnfixed: true, Builtin: true},
+		{Name: "全量漏洞", Description: "所有严重度的依赖/系统 CVE", Scanners: "vuln", Severities: "", IgnoreUnfixed: false, Builtin: true},
+		{Name: "配置合规", Description: "IaC / 配置错误检查（misconfig）", Scanners: "misconfig", Severities: "", IgnoreUnfixed: false, Builtin: true},
+		{Name: "密钥审计", Description: "硬编码密钥 / 凭据泄露扫描", Scanners: "secret", Severities: "", IgnoreUnfixed: false, Builtin: true},
+		{Name: "全面扫描", Description: "漏洞 + 配置 + 密钥 全开", Scanners: "vuln,misconfig,secret", Severities: "", IgnoreUnfixed: false, Builtin: true},
+	}
+	for _, p := range presets {
+		var n int64
+		db.Model(&model.ScanProfile{}).Where("name = ?", p.Name).Count(&n)
+		if n == 0 {
+			db.Create(&p)
 		}
 	}
 }

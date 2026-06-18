@@ -1,23 +1,74 @@
-import React, { useEffect, useState, useCallback } from 'react';
-import { Row, Col, Spin, Button, Badge, Empty } from 'antd';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Spin, Tag, Badge, Button, Empty, Space, Typography, Progress, Table } from 'antd';
+import { DashboardOutlined, ReloadOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import {
-  DashboardOutlined,
-  AimOutlined,
-  SafetyCertificateOutlined,
-  BugOutlined,
-  ApiOutlined,
-  ReloadOutlined,
-} from '@ant-design/icons';
-import { getStats, getScans, getEngines, type Stats, type ScanJob, type EngineInfo } from '../services/api';
+  getStats, getScans, getEngines,
+  type Stats, type ScanJob, type EngineInfo, type TopTarget, type TrendPoint,
+} from '../services/api';
 import { PageHeader } from '../components/PageHeader';
-import { palette, cardStyle, severityMeta, SEVERITY_ORDER } from '../theme';
+import {
+  palette, cardStyle, severityMeta, SEVERITY_ORDER, statusMeta, STATUS_ORDER, classMeta,
+} from '../theme';
 
-const statusMeta: Record<string, { text: string; status: 'processing' | 'success' | 'error' | 'default' }> = {
-  running: { text: '扫描中', status: 'processing' },
-  completed: { text: '已完成', status: 'success' },
-  failed: { text: '失败', status: 'error' },
-  pending: { text: '排队中', status: 'default' },
+const { Text } = Typography;
+
+const CLASS_ORDER = ['vuln', 'misconfig', 'secret'] as const;
+
+const badgeStatus = (s: ScanJob['status']): 'processing' | 'success' | 'error' | 'default' => {
+  if (s === 'running') return 'processing';
+  if (s === 'completed') return 'success';
+  if (s === 'failed') return 'error';
+  return 'default';
+};
+const STATUS_TEXT: Record<ScanJob['status'], string> = {
+  running: '运行中',
+  completed: '已完成',
+  failed: '失败',
+  pending: '等待中',
+};
+
+const postureColor = (p: number): string => {
+  if (p >= 80) return '#16a34a';
+  if (p >= 60) return '#d97706';
+  return '#dc2626';
+};
+
+const StatCard: React.FC<{ label: string; value: React.ReactNode; accent?: string }> = ({ label, value, accent }) => (
+  <div className="arg-hover-card" style={{ ...cardStyle, padding: '20px 24px' }}>
+    <div style={{ fontSize: 13, color: palette.textSub, marginBottom: 8 }}>{label}</div>
+    <div style={{ fontSize: 30, fontWeight: 700, lineHeight: 1.1, color: accent || palette.text }}>{value}</div>
+  </div>
+);
+
+const SectionTitle: React.FC<{ children: React.ReactNode }> = ({ children }) => (
+  <div style={{ fontWeight: 600, fontSize: 14, color: palette.text, marginBottom: 16 }}>{children}</div>
+);
+
+// 趋势迷你图：纯内联 SVG，无图表库依赖
+const TrendSparkline: React.FC<{ trend: TrendPoint[] }> = ({ trend }) => {
+  if (trend.length < 2) {
+    return (
+      <div style={{ height: 70, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        <Text style={{ fontSize: 13, color: palette.textMute }}>数据不足</Text>
+      </div>
+    );
+  }
+  const W = 600;
+  const H = 70;
+  const pad = 4;
+  const maxTotal = Math.max(1, ...trend.map((t) => t.total));
+  const n = trend.length;
+  const x = (i: number) => pad + (i * (W - pad * 2)) / (n - 1);
+  const y = (v: number) => H - pad - (v / maxTotal) * (H - pad * 2);
+  const line = (key: 'total' | 'critical') =>
+    trend.map((t, i) => `${x(i).toFixed(1)},${y(t[key]).toFixed(1)}`).join(' ');
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} width="100%" height={H} preserveAspectRatio="none" role="img" aria-label="趋势">
+      <polyline points={line('total')} fill="none" stroke={palette.primary} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
+      <polyline points={line('critical')} fill="none" stroke={severityMeta.critical.color} strokeWidth={1.5} strokeLinejoin="round" strokeLinecap="round" />
+    </svg>
+  );
 };
 
 export const Dashboard: React.FC = () => {
@@ -25,149 +76,240 @@ export const Dashboard: React.FC = () => {
   const [stats, setStats] = useState<Stats | null>(null);
   const [scans, setScans] = useState<ScanJob[]>([]);
   const [engines, setEngines] = useState<EngineInfo[]>([]);
-  const [loading, setLoading] = useState(true);
 
-  const fetchAll = useCallback(async (showLoading = false) => {
+  const fetchAll = useCallback(async () => {
     try {
-      if (showLoading) setLoading(true);
-      const [s, j, e] = await Promise.all([getStats(), getScans(), getEngines()]);
+      const [s, sc, en] = await Promise.all([getStats(), getScans(), getEngines()]);
       setStats(s);
-      setScans(j);
-      setEngines(e);
+      setScans(sc);
+      setEngines(en);
     } catch {
-      // 忽略，后台轮询失败不打扰
-    } finally {
-      if (showLoading) setLoading(false);
+      // 静默：保留上一次数据，下一轮轮询自动重试
     }
   }, []);
 
   useEffect(() => {
-    fetchAll(true);
-    const t = setInterval(() => {
-      if (!document.hidden) fetchAll(false);
+    fetchAll();
+    const timer = window.setInterval(() => {
+      if (!document.hidden) fetchAll();
     }, 5000);
-    return () => clearInterval(t);
+    return () => window.clearInterval(timer);
   }, [fetchAll]);
 
-  if (loading && !stats) {
+  if (!stats) {
     return (
-      <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100vh' }}>
+      <div style={{ background: palette.bg, minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
         <Spin size="large" />
       </div>
     );
   }
 
-  const sevTotal = SEVERITY_ORDER.reduce((a, s) => a + (stats?.severity?.[s] ?? 0), 0) || 1;
+  const sevTotal = SEVERITY_ORDER.reduce((acc, s) => acc + (stats.severity[s] || 0), 0);
+  const recent = scans.slice(0, 6);
+  const availableEngines = engines.filter((e) => e.available).length;
 
-  const cards = [
-    { label: '扫描目标', value: stats?.targets, icon: <AimOutlined />, color: '#0891b2', bg: 'rgba(8,145,178,0.1)' },
-    { label: '扫描作业', value: stats?.jobs, icon: <SafetyCertificateOutlined />, color: '#0d9488', bg: 'rgba(13,148,136,0.1)' },
-    { label: '漏洞发现', value: stats?.findings, icon: <BugOutlined />, color: '#dc2626', bg: 'rgba(220,38,38,0.1)' },
-    { label: '可用引擎', value: `${stats?.engines_available ?? 0}/${stats?.engines_total ?? 0}`, icon: <ApiOutlined />, color: '#7c3aed', bg: 'rgba(124,58,237,0.1)' },
+  const sevCell = (v: number, color?: string) => (
+    <span style={{ color: v > 0 ? color || palette.text : palette.textMute, fontWeight: v > 0 ? 600 : 400 }}>{v}</span>
+  );
+
+  const topColumns = [
+    {
+      title: '目标',
+      dataIndex: 'name',
+      key: 'name',
+      ellipsis: true,
+      render: (v: string) => <span style={{ fontWeight: 500, color: palette.text }}>{v}</span>,
+    },
+    { title: '严重', dataIndex: 'critical', key: 'critical', width: 64, align: 'right' as const, render: (v: number) => sevCell(v, severityMeta.critical.color) },
+    { title: '高', dataIndex: 'high', key: 'high', width: 56, align: 'right' as const, render: (v: number) => sevCell(v, severityMeta.high.color) },
+    { title: '中', dataIndex: 'medium', key: 'medium', width: 56, align: 'right' as const, render: (v: number) => sevCell(v) },
+    { title: '低', dataIndex: 'low', key: 'low', width: 56, align: 'right' as const, render: (v: number) => sevCell(v) },
+    {
+      title: '最高CVSS',
+      dataIndex: 'max_cvss',
+      key: 'max_cvss',
+      width: 92,
+      align: 'right' as const,
+      render: (v: number) => (
+        <span style={{ fontWeight: 700, fontFamily: 'monospace', color: v >= 9 ? severityMeta.critical.color : v >= 7 ? severityMeta.high.color : v >= 4 ? severityMeta.medium.color : palette.textSub }}>
+          {v > 0 ? v.toFixed(1) : '—'}
+        </span>
+      ),
+    },
+    { title: '风险分', dataIndex: 'risk', key: 'risk', width: 80, align: 'right' as const, render: (v: number) => <span style={{ color: palette.textSub }}>{v}</span> },
   ];
 
   return (
     <div style={{ background: palette.bg, minHeight: '100vh' }}>
       <PageHeader
-        title="控制台"
-        subtitle="漏洞扫描态势总览：目标、作业、发现与引擎可用性"
+        title="概览"
+        subtitle="扫描态势一览——安全评分、目标、待处理漏洞、分诊状态与最近扫描作业"
         icon={<DashboardOutlined />}
-        extra={<Button icon={<ReloadOutlined />} onClick={() => fetchAll(true)}>刷新</Button>}
+        extra={<Button icon={<ReloadOutlined />} onClick={fetchAll}>刷新</Button>}
       />
 
-      <div style={{ padding: 32 }} className="arg-fade-up">
-        <Row gutter={[20, 20]}>
-          {cards.map((c) => (
-            <Col xs={24} sm={12} xl={6} key={c.label}>
-              <div className="arg-hover-card" style={{ ...cardStyle, padding: 20, position: 'relative', overflow: 'hidden' }}>
-                <div style={{ position: 'absolute', right: -18, top: -18, width: 70, height: 70, borderRadius: '50%', background: c.bg }} />
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', position: 'relative' }}>
-                  <span style={{ fontSize: 13, fontWeight: 500, color: palette.textSub }}>{c.label}</span>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 36, height: 36, borderRadius: 10, fontSize: 17, background: c.bg, color: c.color }}>
-                    {c.icon}
-                  </div>
-                </div>
-                <div style={{ marginTop: 14, fontSize: 30, fontWeight: 800, color: palette.text, letterSpacing: '-1px' }}>
-                  {c.value ?? 0}
-                </div>
-              </div>
-            </Col>
-          ))}
-        </Row>
+      <div style={{ padding: '24px 32px 32px' }} className="arg-fade-up">
+        {/* 第一行：安全态势评分 + 顶部统计卡 */}
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(220px, 280px) 1fr', gap: 18, marginBottom: 18, alignItems: 'stretch' }}>
+          {/* 安全态势评分 */}
+          <div className="arg-hover-card" style={{ ...cardStyle, padding: '20px 24px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center', gap: 6 }}>
+            <Progress type="circle" percent={stats.posture} size={132} strokeColor={postureColor(stats.posture)} format={(p) => <span style={{ fontWeight: 700, color: postureColor(stats.posture) }}>{p}</span>} />
+            <div style={{ fontSize: 14, fontWeight: 600, color: palette.text, marginTop: 8 }}>安全态势</div>
+            <Text style={{ fontSize: 12, color: palette.textMute }}>无漏洞=100，随风险下降</Text>
+          </div>
 
-        <Row gutter={[20, 20]} style={{ marginTop: 20 }}>
+          {/* 顶部统计卡 */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 18 }}>
+            <StatCard label="扫描目标" value={stats.targets} />
+            <StatCard label="待修复" value={stats.fixable_open} accent="#dc2626" />
+            <StatCard label="待处理漏洞" value={stats.open_total} />
+            <StatCard label="可用引擎" value={`${availableEngines}/${engines.length}`} />
+          </div>
+        </div>
+
+        {/* 高风险资产 Top + 趋势 */}
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.6fr) minmax(0, 1fr)', gap: 18, marginBottom: 18 }}>
+          {/* 高风险资产 Top */}
+          <div style={{ ...cardStyle, padding: '20px 24px' }}>
+            <SectionTitle>高风险资产 Top</SectionTitle>
+            <Table<TopTarget>
+              rowKey="target_id"
+              size="small"
+              pagination={false}
+              columns={topColumns}
+              dataSource={stats.top_targets}
+              locale={{ emptyText: '暂无' }}
+              onRow={() => ({
+                onClick: () => navigate('/findings'),
+                style: { cursor: 'pointer' },
+              })}
+            />
+          </div>
+
+          {/* 趋势 */}
+          <div style={{ ...cardStyle, padding: '20px 24px' }}>
+            <SectionTitle>趋势</SectionTitle>
+            <TrendSparkline trend={stats.trend} />
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 18px', marginTop: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <span style={{ width: 14, height: 2, background: palette.primary, display: 'inline-block' }} />
+                <Text style={{ fontSize: 12, color: palette.textSub }}>漏洞总数</Text>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <span style={{ width: 14, height: 2, background: severityMeta.critical.color, display: 'inline-block' }} />
+                <Text style={{ fontSize: 12, color: palette.textSub }}>严重</Text>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 18, marginBottom: 18 }}>
           {/* 严重程度分布 */}
-          <Col xs={24} lg={12}>
-            <div style={{ ...cardStyle, padding: 24, height: '100%' }}>
-              <h3 style={{ margin: '0 0 18px', fontSize: 15, fontWeight: 700, color: palette.text }}>漏洞严重程度分布</h3>
-              <div style={{ display: 'flex', height: 14, borderRadius: 7, overflow: 'hidden', background: '#eef2f5' }}>
-                {SEVERITY_ORDER.map((s) => {
-                  const v = stats?.severity?.[s] ?? 0;
-                  return v > 0 ? <div key={s} style={{ width: `${(v / sevTotal) * 100}%`, background: severityMeta[s].color }} title={`${severityMeta[s].label}: ${v}`} /> : null;
-                })}
-              </div>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 18, marginTop: 18 }}>
-                {SEVERITY_ORDER.map((s) => (
-                  <div key={s} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <span style={{ width: 10, height: 10, borderRadius: 3, background: severityMeta[s].color, display: 'inline-block' }} />
-                    <span style={{ fontSize: 14, fontWeight: 700, color: palette.text }}>{stats?.severity?.[s] ?? 0}</span>
-                    <span style={{ fontSize: 12, color: palette.textSub }}>{severityMeta[s].label}</span>
-                  </div>
-                ))}
-              </div>
+          <div style={{ ...cardStyle, padding: '20px 24px' }}>
+            <SectionTitle>漏洞严重程度分布（待处理）</SectionTitle>
+            <div style={{ display: 'flex', height: 14, borderRadius: 7, overflow: 'hidden', background: palette.border, marginBottom: 16 }}>
+              {sevTotal > 0
+                ? SEVERITY_ORDER.map((s) => {
+                    const n = stats.severity[s] || 0;
+                    if (!n) return null;
+                    return (
+                      <div
+                        key={s}
+                        title={`${severityMeta[s].label} ${n}`}
+                        style={{ width: `${(n / sevTotal) * 100}%`, background: severityMeta[s].color }}
+                      />
+                    );
+                  })
+                : null}
             </div>
-          </Col>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px 18px' }}>
+              {SEVERITY_ORDER.map((s) => (
+                <div key={s} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <span style={{ width: 9, height: 9, borderRadius: 2, background: severityMeta[s].color, display: 'inline-block' }} />
+                  <Text style={{ fontSize: 13, color: palette.textSub }}>{severityMeta[s].label}</Text>
+                  <Text style={{ fontSize: 13, fontWeight: 600, color: palette.text }}>{stats.severity[s] || 0}</Text>
+                </div>
+              ))}
+            </div>
+          </div>
 
-          {/* 引擎可用性 */}
-          <Col xs={24} lg={12}>
-            <div style={{ ...cardStyle, padding: 24, height: '100%' }}>
-              <h3 style={{ margin: '0 0 18px', fontSize: 15, fontWeight: 700, color: palette.text }}>引擎可用性</h3>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                {engines.map((e) => (
-                  <div key={e.key} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <span style={{ fontSize: 13.5, color: palette.text, fontWeight: 500 }}>{e.name}</span>
-                    <Badge status={e.available ? 'success' : 'default'} text={<span style={{ fontSize: 12, color: e.available ? palette.success : palette.textMute }}>{e.available ? '可用' : '不可用'}</span>} />
-                  </div>
-                ))}
-              </div>
+          {/* 分诊状态 */}
+          <div style={{ ...cardStyle, padding: '20px 24px' }}>
+            <SectionTitle>分诊状态</SectionTitle>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '16px 28px' }}>
+              {STATUS_ORDER.map((s) => (
+                <div key={s} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                  <span style={{ fontSize: 24, fontWeight: 700, color: statusMeta[s].color, lineHeight: 1.1 }}>
+                    {stats.status[s] || 0}
+                  </span>
+                  <Text style={{ fontSize: 12, color: palette.textSub }}>{statusMeta[s].label}</Text>
+                </div>
+              ))}
             </div>
-          </Col>
-        </Row>
+          </div>
+
+          {/* 类别分布 */}
+          <div style={{ ...cardStyle, padding: '20px 24px' }}>
+            <SectionTitle>类别分布</SectionTitle>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+              {CLASS_ORDER.map((c) => (
+                <Tag key={c} color={classMeta[c].color} style={{ borderRadius: 4, fontSize: 13, padding: '4px 10px', margin: 0 }}>
+                  {classMeta[c].label} {stats.class[c] || 0}
+                </Tag>
+              ))}
+            </div>
+          </div>
+        </div>
 
         {/* 最近扫描作业 */}
-        <Row gutter={[20, 20]} style={{ marginTop: 20 }}>
-          <Col xs={24}>
-            <div style={{ ...cardStyle, padding: 24 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-                <h3 style={{ margin: 0, fontSize: 15, fontWeight: 700, color: palette.text }}>最近扫描作业</h3>
-                <Button type="link" onClick={() => navigate('/scans')}>查看全部</Button>
-              </div>
-              {scans.length === 0 ? (
-                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无扫描作业" />
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  {scans.slice(0, 6).map((j) => {
-                    const st = statusMeta[j.status] || statusMeta.pending;
-                    return (
-                      <div key={j.id} onClick={() => navigate('/scans')} className="arg-hover-card" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px 14px', borderRadius: 10, border: `1px solid ${palette.border}`, background: '#fbfdfe', cursor: 'pointer' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
-                          <Badge status={st.status} />
-                          <span style={{ fontWeight: 600, color: palette.text }}>{j.target_name}</span>
-                          <span style={{ fontSize: 12, color: palette.textMute, fontFamily: 'monospace' }}>{j.address}</span>
-                        </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                          {j.critical > 0 && <span style={{ color: severityMeta.critical.color, fontWeight: 700, fontSize: 13 }}>严重 {j.critical}</span>}
-                          {j.high > 0 && <span style={{ color: severityMeta.high.color, fontWeight: 700, fontSize: 13 }}>高 {j.high}</span>}
-                          <span style={{ fontSize: 12, color: palette.textSub }}>{st.text}</span>
-                        </div>
-                      </div>
-                    );
-                  })}
+        <div style={{ ...cardStyle, padding: '20px 24px' }}>
+          <SectionTitle>最近扫描作业</SectionTitle>
+          {recent.length === 0 ? (
+            <Empty description="暂无扫描作业——去「扫描目标」发起扫描" image={Empty.PRESENTED_IMAGE_SIMPLE} />
+          ) : (
+            <Space direction="vertical" size={0} style={{ width: '100%' }}>
+              {recent.map((j) => (
+                <div
+                  key={j.id}
+                  onClick={() => navigate('/scans')}
+                  className="arg-hover-row"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 14,
+                    padding: '12px 8px',
+                    borderTop: `1px solid ${palette.border}`,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <Badge
+                    status={badgeStatus(j.status)}
+                    text={<Text style={{ fontSize: 12, color: palette.textSub }}>{STATUS_TEXT[j.status]}</Text>}
+                  />
+                  <div style={{ minWidth: 0, flex: '1 1 auto' }}>
+                    <div style={{ fontWeight: 500, color: palette.text, fontSize: 14, lineHeight: 1.3 }}>{j.target_name}</div>
+                    <Text style={{ fontSize: 11, fontFamily: 'monospace', color: palette.textMute }}>{j.address}</Text>
+                  </div>
+                  <Tag style={{ borderRadius: 4, margin: 0 }}>{j.profile_name}</Tag>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
+                    {j.critical > 0 && (
+                      <Text style={{ fontSize: 13, fontWeight: 600, color: severityMeta.critical.color }}>严重 {j.critical}</Text>
+                    )}
+                    {j.high > 0 && (
+                      <Text style={{ fontSize: 13, fontWeight: 600, color: severityMeta.high.color }}>高危 {j.high}</Text>
+                    )}
+                    {j.new_count > 0 && (
+                      <Text style={{ fontSize: 13, fontWeight: 600, color: palette.success }}>+{j.new_count}新增</Text>
+                    )}
+                    {j.resolved_count > 0 && (
+                      <Text style={{ fontSize: 13, color: palette.textMute }}>-{j.resolved_count}已修复</Text>
+                    )}
+                  </div>
                 </div>
-              )}
-            </div>
-          </Col>
-        </Row>
+              ))}
+            </Space>
+          )}
+        </div>
       </div>
     </div>
   );
