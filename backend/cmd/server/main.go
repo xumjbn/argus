@@ -87,6 +87,7 @@ func main() {
 		api.GET("/findings", handler.ListFindings)
 		api.GET("/findings/trivyignore", handler.ExportTrivyignore)
 		api.POST("/findings/:id/triage", handler.TriageFinding)
+		api.GET("/remediations", handler.GetRemediations)
 		api.POST("/intel/refresh", handler.RefreshIntel)
 
 		api.GET("/settings", handler.GetSettings)

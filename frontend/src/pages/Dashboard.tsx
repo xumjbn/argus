@@ -161,6 +161,7 @@ export const Dashboard: React.FC = () => {
           {/* 顶部统计卡 */}
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 18 }}>
             <StatCard label="🔥 在野利用 (KEV)" value={stats.kev_open ?? 0} accent={stats.kev_open ? '#b91c1c' : undefined} />
+            <StatCard label="⏰ 逾期 (SLA)" value={stats.overdue_open ?? 0} accent={stats.overdue_open ? '#b91c1c' : undefined} />
             <StatCard label="待修复" value={stats.fixable_open} accent="#dc2626" />
             <StatCard label="待处理漏洞" value={stats.open_total} />
             <StatCard label="可用引擎" value={`${availableEngines}/${engines.length}`} />

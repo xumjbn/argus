@@ -6,6 +6,7 @@ import {
   AimOutlined,
   SafetyCertificateOutlined,
   BugOutlined,
+  ToolOutlined,
   ApiOutlined,
   SettingOutlined,
   ProfileOutlined,
@@ -22,6 +23,7 @@ const Scans = lazy(() => import('./pages/Scans').then((m) => ({ default: m.Scans
 const Findings = lazy(() => import('./pages/Findings').then((m) => ({ default: m.Findings })));
 const Engines = lazy(() => import('./pages/Engines').then((m) => ({ default: m.Engines })));
 const Profiles = lazy(() => import('./pages/Profiles').then((m) => ({ default: m.Profiles })));
+const Remediations = lazy(() => import('./pages/Remediations').then((m) => ({ default: m.Remediations })));
 const Settings = lazy(() => import('./pages/Settings').then((m) => ({ default: m.Settings })));
 
 const { Sider, Content } = Layout;
@@ -41,14 +43,15 @@ const navItems = [
   { key: '/profiles', icon: <ProfileOutlined style={{ fontSize: 16 }} />, label: '扫描档案' },
   { key: '/scans', icon: <SafetyCertificateOutlined style={{ fontSize: 16 }} />, label: '扫描作业' },
   { key: '/findings', icon: <BugOutlined style={{ fontSize: 16 }} />, label: '漏洞分诊' },
+  { key: '/remediations', icon: <ToolOutlined style={{ fontSize: 16 }} />, label: '修复建议' },
   { key: '/engines', icon: <ApiOutlined style={{ fontSize: 16 }} />, label: '扫描引擎' },
   { key: '/settings', icon: <SettingOutlined style={{ fontSize: 16 }} />, label: '系统设置' },
 ];
 
 const groupedItems: MenuProps['items'] = [
   { type: 'group', label: '概览', children: [navItems[0]] },
-  { type: 'group', label: '扫描中心', children: [navItems[1], navItems[2], navItems[3], navItems[4]] },
-  { type: 'group', label: '引擎与系统', children: [navItems[5], navItems[6]] },
+  { type: 'group', label: '扫描中心', children: [navItems[1], navItems[2], navItems[3], navItems[4], navItems[5]] },
+  { type: 'group', label: '引擎与系统', children: [navItems[6], navItems[7]] },
 ];
 
 const AppLayout: React.FC = () => {
@@ -193,6 +196,7 @@ const AppLayout: React.FC = () => {
                 <Route path="/profiles" element={<Profiles />} />
                 <Route path="/scans" element={<Scans />} />
                 <Route path="/findings" element={<Findings />} />
+                <Route path="/remediations" element={<Remediations />} />
                 <Route path="/engines" element={<Engines />} />
                 <Route path="/settings" element={<Settings />} />
                 <Route path="*" element={<Navigate to="/" replace />} />

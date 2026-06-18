@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Table, Tag, Select, Button, Drawer, Typography, message, Space, Input, Segmented, Tooltip } from 'antd';
+import { Table, Tag, Select, Button, Drawer, Typography, message, Space, Input, Segmented, Tooltip, DatePicker } from 'antd';
 import { BugOutlined, ReloadOutlined, DownloadOutlined, CheckCircleOutlined, StopOutlined, SafetyOutlined, RedoOutlined, FireOutlined, ThunderboltFilled } from '@ant-design/icons';
 import {
   getFindings, triageFinding, getTargets, trivyignoreUrl, refreshIntel,
@@ -38,6 +38,7 @@ export const Findings: React.FC = () => {
   const [q, setQ] = useState('');
   const [selected, setSelected] = useState<Finding | null>(null);
   const [note, setNote] = useState('');
+  const [acceptUntil, setAcceptUntil] = useState<string>('');
   const [refreshing, setRefreshing] = useState(false);
 
   const load = async () => {
@@ -80,9 +81,9 @@ export const Findings: React.FC = () => {
     }
   };
 
-  const triage = async (f: Finding, s: FindingStatus) => {
+  const triage = async (f: Finding, s: FindingStatus, until?: string) => {
     try {
-      await triageFinding(f.id, s, s === f.status ? f.note : note || f.note);
+      await triageFinding(f.id, s, s === f.status ? f.note : note || f.note, until);
       message.success(`已标记为「${statusMeta[s].label}」`);
       setSelected(null);
       setNote('');
@@ -96,6 +97,7 @@ export const Findings: React.FC = () => {
   const openDrawer = (f: Finding) => {
     setSelected(f);
     setNote(f.note || '');
+    setAcceptUntil('');
   };
 
   const columns = [
@@ -251,6 +253,7 @@ export const Findings: React.FC = () => {
                 {selected.fixable ? `升级至 ${selected.fixed_version}` : '暂无修复版本'}
               </Text>
               {selected.location && <><Text type="secondary">位置</Text><Text style={{ fontFamily: 'monospace', wordBreak: 'break-all' }}>{selected.location}</Text></>}
+              {selected.accepted_until && <><Text type="secondary">接受至</Text><Text>{new Date(selected.accepted_until).toLocaleDateString()}</Text></>}
               <Text type="secondary">出现次数</Text><Text>{selected.times_seen} 次扫描</Text>
             </div>
 
@@ -271,9 +274,13 @@ export const Findings: React.FC = () => {
             <div style={{ borderTop: `1px solid ${palette.border}`, paddingTop: 16 }}>
               <div style={{ fontWeight: 600, color: palette.text, marginBottom: 10 }}>分诊处置</div>
               <Input.TextArea rows={2} placeholder="处置说明（可选，会随状态保存）" value={note} onChange={(e) => setNote(e.target.value)} style={{ marginBottom: 12 }} />
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
+                <Text type="secondary" style={{ fontSize: 13 }}>接受至（可选，到期自动回到待处理）：</Text>
+                <DatePicker format="YYYY-MM-DD" placeholder="到期日，不填=永久" onChange={(_, ds) => setAcceptUntil(Array.isArray(ds) ? '' : ds)} />
+              </div>
               <Space wrap>
                 <Button danger icon={<StopOutlined />} onClick={() => triage(selected, 'false_positive')}>标记误报</Button>
-                <Button icon={<SafetyOutlined />} onClick={() => triage(selected, 'accepted')}>接受风险</Button>
+                <Button icon={<SafetyOutlined />} onClick={() => triage(selected, 'accepted', acceptUntil || undefined)}>接受风险</Button>
                 <Button icon={<CheckCircleOutlined />} style={{ color: palette.success, borderColor: palette.success }} onClick={() => triage(selected, 'fixed')}>标记已修复</Button>
                 {selected.status !== 'open' && <Button icon={<RedoOutlined />} onClick={() => triage(selected, 'open')}>重新打开</Button>}
               </Space>

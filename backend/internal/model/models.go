@@ -90,6 +90,7 @@ type Finding struct {
 	Reference        string     `gorm:"type:text" json:"reference"`
 	Status           string     `gorm:"size:20;index" json:"status"` // open | false_positive | accepted | fixed
 	Note             string     `gorm:"type:text" json:"note"`
+	AcceptedUntil    *time.Time `json:"accepted_until"` // 接受风险到期时间（到期自动回到 open）
 	TimesSeen        int        `json:"times_seen"`
 	FirstSeen        time.Time  `json:"first_seen"`
 	LastSeen         time.Time  `json:"last_seen"`

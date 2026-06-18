@@ -42,6 +42,11 @@ func loop() {
 }
 
 func tick(now time.Time) {
+	// 到期的「接受风险」自动回到待处理
+	db.Model(&model.Finding{}).
+		Where("status = ? AND accepted_until IS NOT NULL AND accepted_until < ?", model.StatusAccepted, now).
+		Updates(map[string]interface{}{"status": model.StatusOpen, "accepted_until": nil})
+
 	var targets []model.Target
 	if err := db.Where("schedule <> '' AND schedule IS NOT NULL").Find(&targets).Error; err != nil {
 		return

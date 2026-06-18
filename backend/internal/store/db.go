@@ -43,6 +43,11 @@ func seedSettings(db *gorm.DB) {
 		"kubeconfig":          "",
 		"openvas_url":         "",
 		"trivy_db_repository": "public.ecr.aws/aquasecurity/trivy-db",
+		// 修复 SLA（天）：按严重度的处置期限，超期即「逾期」
+		"sla_critical": "7",
+		"sla_high":     "30",
+		"sla_medium":   "90",
+		"sla_low":      "180",
 	}
 	for k, v := range defaults {
 		var n int64

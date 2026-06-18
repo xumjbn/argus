@@ -103,6 +103,7 @@ export interface Finding {
   first_seen: string;
   last_seen: string;
   resolved_at?: string;
+  accepted_until?: string;
   created_at: string;
 }
 
@@ -140,7 +141,9 @@ export interface Stats {
   open_total: number;
   fixable_open: number;
   kev_open: number;
+  overdue_open: number;
   posture: number;
+  sla: Record<string, number>;
   status: Record<string, number>;
   severity: Record<string, number>;
   class: Record<string, number>;
@@ -192,8 +195,21 @@ export interface FindingQuery {
 export const getFindings = (params?: FindingQuery): Promise<Finding[]> => api.get('/findings', { params });
 export const refreshIntel = (): Promise<{ kev_total: number; findings_updated: number; message: string }> =>
   api.post('/intel/refresh');
-export const triageFinding = (id: number, status: FindingStatus, note: string): Promise<Finding> =>
-  api.post(`/findings/${id}/triage`, { status, note });
+export const triageFinding = (id: number, status: FindingStatus, note: string, until?: string): Promise<Finding> =>
+  api.post(`/findings/${id}/triage`, { status, note, until });
+
+export interface Remediation {
+  package: string;
+  recommended_version: string;
+  fixes: number;
+  max_severity: string;
+  max_priority: number;
+  has_kev: boolean;
+  targets: string[];
+  cves: string[];
+}
+export const getRemediations = (targetId?: number): Promise<Remediation[]> =>
+  api.get('/remediations', { params: targetId ? { target_id: targetId } : {} });
 export const trivyignoreUrl = (targetId?: number): string =>
   `/api/findings/trivyignore${targetId ? `?target_id=${targetId}` : ''}`;
 

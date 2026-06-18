@@ -579,9 +579,133 @@ func RefreshIntel(c *gin.Context) {
 	ok(c, gin.H{"kev_total": intel.KEVCount(db), "findings_updated": updated, "message": msg})
 }
 
+// 版本号粗比较（按数字段），用于推荐"升到哪个版本"
+func splitVer(s string) []int {
+	out := []int{}
+	cur := ""
+	for _, r := range s {
+		if r >= '0' && r <= '9' {
+			cur += string(r)
+		} else if cur != "" {
+			n, _ := strconv.Atoi(cur)
+			out = append(out, n)
+			cur = ""
+		}
+	}
+	if cur != "" {
+		n, _ := strconv.Atoi(cur)
+		out = append(out, n)
+	}
+	return out
+}
+
+func compareVer(a, b string) int {
+	as, bs := splitVer(a), splitVer(b)
+	for i := 0; i < len(as) || i < len(bs); i++ {
+		x, y := 0, 0
+		if i < len(as) {
+			x = as[i]
+		}
+		if i < len(bs) {
+			y = bs[i]
+		}
+		if x != y {
+			if x > y {
+				return 1
+			}
+			return -1
+		}
+	}
+	return 0
+}
+
+// GetRemediations 修复推进：把 open 且可修复的漏洞按包聚合 ——「升级 X 一次修 N 个 CVE」
+func GetRemediations(c *gin.Context) {
+	db := store.GlobalDB
+	q := db.Where("status = ? AND fixable = ? AND class = ?", model.StatusOpen, true, "vuln")
+	if t := c.Query("target_id"); t != "" {
+		q = q.Where("target_id = ?", t)
+	}
+	var fs []model.Finding
+	q.Find(&fs)
+
+	var tlist []model.Target
+	db.Find(&tlist)
+	tname := map[uint]string{}
+	for _, t := range tlist {
+		tname[t.ID] = t.Name
+	}
+	sevRank := map[string]int{"critical": 5, "high": 4, "medium": 3, "low": 2, "info": 1, "unknown": 0}
+
+	type rem struct {
+		Package     string   `json:"package"`
+		Recommended string   `json:"recommended_version"`
+		Fixes       int      `json:"fixes"`
+		MaxSeverity string   `json:"max_severity"`
+		MaxPriority float64  `json:"max_priority"`
+		HasKEV      bool     `json:"has_kev"`
+		Targets     []string `json:"targets"`
+		CVEs        []string `json:"cves"`
+	}
+	groups := map[string]*rem{}
+	tset := map[string]map[string]bool{}
+	cset := map[string]map[string]bool{}
+	for _, f := range fs {
+		name := f.Package
+		if i := strings.LastIndex(name, "@"); i > 0 {
+			name = name[:i]
+		}
+		g := groups[name]
+		if g == nil {
+			g = &rem{Package: name}
+			groups[name] = g
+			tset[name] = map[string]bool{}
+			cset[name] = map[string]bool{}
+		}
+		if compareVer(f.FixedVersion, g.Recommended) > 0 {
+			g.Recommended = f.FixedVersion
+		}
+		if sevRank[f.Severity] > sevRank[g.MaxSeverity] {
+			g.MaxSeverity = f.Severity
+		}
+		if f.Priority > g.MaxPriority {
+			g.MaxPriority = f.Priority
+		}
+		if f.IsKEV {
+			g.HasKEV = true
+		}
+		tset[name][tname[f.TargetID]] = true
+		cset[name][f.Identifier] = true
+	}
+	out := []rem{}
+	for name, g := range groups {
+		for t := range tset[name] {
+			if t != "" {
+				g.Targets = append(g.Targets, t)
+			}
+		}
+		for cv := range cset[name] {
+			g.CVEs = append(g.CVEs, cv)
+		}
+		g.Fixes = len(g.CVEs)
+		out = append(out, *g)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].HasKEV != out[j].HasKEV {
+			return out[i].HasKEV
+		}
+		if out[i].Fixes != out[j].Fixes {
+			return out[i].Fixes > out[j].Fixes
+		}
+		return out[i].MaxPriority > out[j].MaxPriority
+	})
+	ok(c, out)
+}
+
 type triageReq struct {
 	Status string `json:"status"`
 	Note   string `json:"note"`
+	Until  string `json:"until"` // 接受风险到期日（YYYY-MM-DD），可空
 }
 
 func TriageFinding(c *gin.Context) {
@@ -606,6 +730,14 @@ func TriageFinding(c *gin.Context) {
 	f.Note = req.Note
 	if req.Status != model.StatusFixed {
 		f.ResolvedAt = nil
+	}
+	f.AcceptedUntil = nil
+	if req.Status == model.StatusAccepted && req.Until != "" {
+		if t, err := time.Parse("2006-01-02", req.Until); err == nil {
+			f.AcceptedUntil = &t
+		} else if t, err := time.Parse(time.RFC3339, req.Until); err == nil {
+			f.AcceptedUntil = &t
+		}
 	}
 	store.GlobalDB.Save(&f)
 	ok(c, f)
@@ -670,8 +802,16 @@ func GetStats(c *gin.Context) {
 		Crit, High, Med, Low int
 		Risk, MaxCVSS        float64
 	}
+	sla := map[string]int{
+		"critical": atoiDefault(getSetting(db, "sla_critical"), 7),
+		"high":     atoiDefault(getSetting(db, "sla_high"), 30),
+		"medium":   atoiDefault(getSetting(db, "sla_medium"), 90),
+		"low":      atoiDefault(getSetting(db, "sla_low"), 180),
+	}
+	now := time.Now()
+
 	per := map[uint]*agg{}
-	var fixableOpen, kevOpen int64
+	var fixableOpen, kevOpen, overdueOpen int64
 	penalty := 0.0
 	for _, f := range open {
 		severity[f.Severity]++
@@ -683,6 +823,9 @@ func GetStats(c *gin.Context) {
 		}
 		if f.IsKEV {
 			kevOpen++
+		}
+		if d, has := sla[f.Severity]; has && d > 0 && now.Sub(f.FirstSeen).Hours()/24 > float64(d) {
+			overdueOpen++
 		}
 		w := weight[f.Severity]
 		if w == 0 {
@@ -750,8 +893,8 @@ func GetStats(c *gin.Context) {
 
 	ok(c, gin.H{"targets": targets, "jobs": jobs, "running": running,
 		"status": status, "severity": severity, "class": class,
-		"open_total": status[model.StatusOpen], "fixable_open": fixableOpen, "kev_open": kevOpen,
-		"posture": posture, "top_targets": tops, "trend": trend})
+		"open_total": status[model.StatusOpen], "fixable_open": fixableOpen, "kev_open": kevOpen, "overdue_open": overdueOpen,
+		"posture": posture, "top_targets": tops, "trend": trend, "sla": sla})
 }
 
 // ── 设置 ──────────────────────────────────────────────────
@@ -790,4 +933,11 @@ func getSetting(db *gorm.DB, key string) string {
 		return s.Value
 	}
 	return ""
+}
+
+func atoiDefault(s string, d int) int {
+	if n, e := strconv.Atoi(strings.TrimSpace(s)); e == nil {
+		return n
+	}
+	return d
 }
