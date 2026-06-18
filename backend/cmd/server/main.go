@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"argus/internal/handler"
+	"argus/internal/intel"
 	"argus/internal/model"
 	"argus/internal/scheduler"
 	"argus/internal/store"
@@ -49,6 +50,17 @@ func main() {
 	applyTrivyDBMirror()
 	scheduler.Start(store.GlobalDB)
 
+	// 后台预热 CISA KEV 目录（首次为空时拉取，不阻塞启动）
+	go func() {
+		if intel.KEVCount(store.GlobalDB) == 0 {
+			if n, err := intel.RefreshKEV(store.GlobalDB); err == nil {
+				log.Printf("Intel: KEV catalog loaded (%d entries)", n)
+			} else {
+				log.Printf("Intel: KEV load failed: %v", err)
+			}
+		}
+	}()
+
 	r := gin.Default()
 	r.Use(cors())
 
@@ -75,6 +87,7 @@ func main() {
 		api.GET("/findings", handler.ListFindings)
 		api.GET("/findings/trivyignore", handler.ExportTrivyignore)
 		api.POST("/findings/:id/triage", handler.TriageFinding)
+		api.POST("/intel/refresh", handler.RefreshIntel)
 
 		api.GET("/settings", handler.GetSettings)
 		api.PUT("/settings", handler.UpdateSettings)

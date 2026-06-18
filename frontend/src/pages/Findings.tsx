@@ -1,12 +1,17 @@
 import React, { useEffect, useState } from 'react';
-import { Table, Tag, Select, Button, Drawer, Typography, message, Space, Input, Segmented } from 'antd';
-import { BugOutlined, ReloadOutlined, DownloadOutlined, CheckCircleOutlined, StopOutlined, SafetyOutlined, RedoOutlined } from '@ant-design/icons';
+import { Table, Tag, Select, Button, Drawer, Typography, message, Space, Input, Segmented, Tooltip } from 'antd';
+import { BugOutlined, ReloadOutlined, DownloadOutlined, CheckCircleOutlined, StopOutlined, SafetyOutlined, RedoOutlined, FireOutlined, ThunderboltFilled } from '@ant-design/icons';
 import {
-  getFindings, triageFinding, getTargets, trivyignoreUrl,
+  getFindings, triageFinding, getTargets, trivyignoreUrl, refreshIntel,
   type Finding, type FindingStatus, type Target,
 } from '../services/api';
 import { PageHeader } from '../components/PageHeader';
 import { palette, cardStyle, severityMeta, SEVERITY_ORDER, statusMeta, classMeta } from '../theme';
+
+const kevTag = () => (
+  <Tag icon={<FireOutlined />} color="red" style={{ borderRadius: 4, fontWeight: 700, margin: 0 }}>在野利用</Tag>
+);
+const priColor = (p: number) => (p >= 700 ? '#b91c1c' : p >= 450 ? '#ea580c' : p >= 250 ? '#d97706' : '#64748b');
 
 const { Text, Paragraph } = Typography;
 
@@ -28,9 +33,12 @@ export const Findings: React.FC = () => {
   const [severity, setSeverity] = useState<string | undefined>();
   const [cls, setCls] = useState<string | undefined>();
   const [fixable, setFixable] = useState<string>('all');
+  const [kev, setKev] = useState(false);
+  const [sortMode, setSortMode] = useState<'priority' | 'severity'>('priority');
   const [q, setQ] = useState('');
   const [selected, setSelected] = useState<Finding | null>(null);
   const [note, setNote] = useState('');
+  const [refreshing, setRefreshing] = useState(false);
 
   const load = async () => {
     try {
@@ -41,6 +49,8 @@ export const Findings: React.FC = () => {
       if (severity) params.severity = severity;
       if (cls) params.class = cls;
       if (fixable !== 'all') params.fixable = fixable === 'yes';
+      if (kev) params.kev = true;
+      params.sort = sortMode;
       setFindings(await getFindings(params));
     } catch {
       message.error('获取漏洞失败');
@@ -55,7 +65,20 @@ export const Findings: React.FC = () => {
   useEffect(() => {
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [targetId, status, severity, cls, fixable, q]);
+  }, [targetId, status, severity, cls, fixable, kev, sortMode, q]);
+
+  const onRefreshIntel = async () => {
+    try {
+      setRefreshing(true);
+      const r = await refreshIntel();
+      message.success(r.message);
+      load();
+    } catch {
+      message.error('刷新威胁情报失败');
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   const triage = async (f: Finding, s: FindingStatus) => {
     try {
@@ -76,7 +99,35 @@ export const Findings: React.FC = () => {
   };
 
   const columns = [
-    { title: '严重', dataIndex: 'severity', key: 'severity', width: 84, render: (s: string) => sevTag(s) },
+    {
+      title: '优先级',
+      dataIndex: 'priority',
+      key: 'priority',
+      width: 90,
+      render: (p: number, r: Finding) => (
+        <Tooltip title="合成优先级 0-1000：CVSS + EPSS + 在野利用(KEV) + 可修复 + 老化；KEV 恒居 700+">
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontWeight: 800, fontSize: 15, color: priColor(p), fontFamily: 'monospace' }}>
+            {r.is_kev && <ThunderboltFilled style={{ color: '#dc2626', fontSize: 12 }} />}
+            {Math.round(p)}
+          </span>
+        </Tooltip>
+      ),
+    },
+    { title: '严重', dataIndex: 'severity', key: 'severity', width: 72, render: (s: string) => sevTag(s) },
+    {
+      title: 'EPSS',
+      dataIndex: 'epss_percentile',
+      key: 'epss',
+      width: 70,
+      render: (v: number) =>
+        v > 0 ? (
+          <Tooltip title="EPSS 利用概率百分位（越高越可能被利用）">
+            <span style={{ fontFamily: 'monospace', color: v >= 0.7 ? severityMeta.high.color : palette.textSub }}>{(v * 100).toFixed(0)}%</span>
+          </Tooltip>
+        ) : (
+          <span style={{ color: palette.textMute }}>—</span>
+        ),
+    },
     {
       title: 'CVSS',
       dataIndex: 'cvss_score',
@@ -97,7 +148,10 @@ export const Findings: React.FC = () => {
       key: 'title',
       render: (t: string, r: Finding) => (
         <Space direction="vertical" size={1}>
-          <a onClick={() => openDrawer(r)} style={{ color: palette.text, fontWeight: 500 }}>{t || r.identifier || '—'}</a>
+          <Space size={6} align="center" style={{ flexWrap: 'wrap' }}>
+            {r.is_kev && kevTag()}
+            <a onClick={() => openDrawer(r)} style={{ color: palette.text, fontWeight: 500 }}>{t || r.identifier || '—'}</a>
+          </Space>
           <Text type="secondary" style={{ fontSize: 11, fontFamily: 'monospace' }}>{r.identifier}</Text>
         </Space>
       ),
@@ -135,6 +189,7 @@ export const Findings: React.FC = () => {
         icon={<BugOutlined />}
         extra={
           <Space>
+            <Button icon={<FireOutlined />} loading={refreshing} onClick={onRefreshIntel}>刷新威胁情报</Button>
             <Button icon={<DownloadOutlined />} href={trivyignoreUrl(targetId)} target="_blank">导出 .trivyignore</Button>
             <Button icon={<ReloadOutlined />} onClick={load}>刷新</Button>
           </Space>
@@ -161,7 +216,10 @@ export const Findings: React.FC = () => {
             options={Object.keys(classMeta).map((k) => ({ label: classMeta[k].label, value: k }))} />
           <Select style={{ width: 130 }} value={fixable} onChange={(v) => setFixable(v)}
             options={[{ label: '可修复:全部', value: 'all' }, { label: '仅可修复', value: 'yes' }, { label: '仅无修复', value: 'no' }]} />
-          <Input.Search placeholder="搜索 CVE/包/标题" allowClear style={{ width: 200 }} onSearch={(v) => setQ(v)} onChange={(e) => { if (!e.target.value) setQ(''); }} />
+          <Button type={kev ? 'primary' : 'default'} danger={kev} icon={<FireOutlined />} onClick={() => setKev((v) => !v)}>仅在野利用</Button>
+          <Segmented value={sortMode} onChange={(v) => setSortMode(v as 'priority' | 'severity')}
+            options={[{ label: '按优先级', value: 'priority' }, { label: '按严重度', value: 'severity' }]} />
+          <Input.Search placeholder="搜索 CVE/包/标题" allowClear style={{ width: 190 }} onSearch={(v) => setQ(v)} onChange={(e) => { if (!e.target.value) setQ(''); }} />
           <Text type="secondary" style={{ fontSize: 13, marginLeft: 'auto' }}>共 {findings.length} 项</Text>
         </div>
 
@@ -179,6 +237,13 @@ export const Findings: React.FC = () => {
         {selected && (
           <Space direction="vertical" size={16} style={{ width: '100%' }}>
             <div style={{ display: 'grid', gridTemplateColumns: '90px 1fr', rowGap: 8, fontSize: 13 }}>
+              <Text type="secondary">优先级</Text>
+              <Text style={{ fontWeight: 800, fontFamily: 'monospace', color: priColor(selected.priority) }}>{Math.round(selected.priority)} / 1000</Text>
+              <Text type="secondary">威胁情报</Text>
+              <span>
+                {selected.is_kev ? kevTag() : <Text type="secondary">非 KEV（未列入在野利用目录）</Text>}
+                {selected.epss_percentile > 0 && <Text style={{ marginLeft: 8 }}>EPSS {(selected.epss_percentile * 100).toFixed(0)}% 百分位（概率 {(selected.epss_score * 100).toFixed(1)}%）</Text>}
+              </span>
               {selected.identifier && <><Text type="secondary">标识</Text><Text style={{ fontFamily: 'monospace' }}>{selected.identifier}</Text></>}
               <Text type="secondary">受影响</Text><Text style={{ fontFamily: 'monospace' }}>{selected.package || '—'}</Text>
               <Text type="secondary">修复</Text>

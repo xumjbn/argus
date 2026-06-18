@@ -26,6 +26,8 @@ func InitDB() *gorm.DB {
 		&model.ScanJob{},
 		&model.Finding{},
 		&model.Setting{},
+		&model.KEVEntry{},
+		&model.EPSSEntry{},
 	); err != nil {
 		log.Fatalf("failed to migrate database: %v", err)
 	}

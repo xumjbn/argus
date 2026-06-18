@@ -83,6 +83,10 @@ export interface Finding {
   severity: string;
   cvss_score: number;
   cvss_vector: string;
+  is_kev: boolean;
+  epss_score: number;
+  epss_percentile: number;
+  priority: number;
   title: string;
   identifier: string;
   package: string;
@@ -135,6 +139,7 @@ export interface Stats {
   running: number;
   open_total: number;
   fixable_open: number;
+  kev_open: number;
   posture: number;
   status: Record<string, number>;
   severity: Record<string, number>;
@@ -185,6 +190,8 @@ export interface FindingQuery {
   q?: string;
 }
 export const getFindings = (params?: FindingQuery): Promise<Finding[]> => api.get('/findings', { params });
+export const refreshIntel = (): Promise<{ kev_total: number; findings_updated: number; message: string }> =>
+  api.post('/intel/refresh');
 export const triageFinding = (id: number, status: FindingStatus, note: string): Promise<Finding> =>
   api.post(`/findings/${id}/triage`, { status, note });
 export const trivyignoreUrl = (targetId?: number): string =>

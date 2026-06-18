@@ -14,11 +14,37 @@ import (
 	"time"
 
 	"argus/internal/engine"
+	"argus/internal/intel"
 	"argus/internal/model"
 	"argus/internal/store"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
+
+// computePriority 合成可解释的优先级分（0-1000）。
+// 非 KEV 落在 0-700；KEV（在野利用）落在 700-1000，恒高于非 KEV。
+func computePriority(cvss, epssPct float64, isKev, fixable bool, firstSeen time.Time) float64 {
+	age := time.Since(firstSeen).Hours() / 24
+	if age < 0 {
+		age = 0
+	}
+	if age > 180 {
+		age = 180
+	}
+	base := cvss/10*0.45 + epssPct*0.35 // CVSS 占 0.45，EPSS 百分位占 0.35
+	if fixable {
+		base += 0.05
+	}
+	base += age / 180 * 0.15 // 老化占 0.15
+	p := base * 700
+	if isKev {
+		p = 700 + base*300
+	}
+	if p > 1000 {
+		p = 1000
+	}
+	return float64(int(p + 0.5))
+}
 
 type JSONResponse struct {
 	Code    int         `json:"code"`
@@ -317,6 +343,15 @@ func runScan(db *gorm.DB, jobID uint, target model.Target, cfg scanConfig) {
 		byFP[existing[i].Fingerprint] = &existing[i]
 	}
 
+	// 威胁情报富化（KEV/EPSS）：收集本次 CVE 一次性查询
+	cveList := []string{}
+	for _, f := range res.Findings {
+		if strings.HasPrefix(f.Identifier, "CVE-") {
+			cveList = append(cveList, f.Identifier)
+		}
+	}
+	intelMap := intel.Enrich(db, cveList)
+
 	seen := map[string]bool{}
 	newCount := 0
 	cnt := map[string]int{}     // severity
@@ -341,11 +376,16 @@ func runScan(db *gorm.DB, jobID uint, target model.Target, cfg scanConfig) {
 		if f.InstalledVersion != "" {
 			pkgLabel = f.Package + "@" + f.InstalledVersion
 		}
+		it := intelMap[strings.ToUpper(f.Identifier)]
 
 		if ex, found := byFP[fp]; found {
 			ex.Severity = f.Severity
 			ex.CVSSScore = f.CVSSScore
 			ex.CVSSVector = f.CVSSVector
+			ex.IsKEV = it.IsKEV
+			ex.EPSSScore = it.Score
+			ex.EPSSPercentile = it.Percentile
+			ex.Priority = computePriority(f.CVSSScore, it.Percentile, it.IsKEV, isFixable, ex.FirstSeen)
 			ex.Title = f.Title
 			ex.Package = pkgLabel
 			ex.InstalledVersion = f.InstalledVersion
@@ -367,6 +407,8 @@ func runScan(db *gorm.DB, jobID uint, target model.Target, cfg scanConfig) {
 			db.Create(&model.Finding{
 				TargetID: target.ID, Fingerprint: fp, Engine: eng.Key(), Class: f.Class, Severity: f.Severity,
 				CVSSScore: f.CVSSScore, CVSSVector: f.CVSSVector,
+				IsKEV: it.IsKEV, EPSSScore: it.Score, EPSSPercentile: it.Percentile,
+				Priority: computePriority(f.CVSSScore, it.Percentile, it.IsKEV, isFixable, now),
 				Title: f.Title, Identifier: f.Identifier, Package: pkgLabel, InstalledVersion: f.InstalledVersion,
 				FixedVersion: f.FixedVersion, Fixable: isFixable, Location: f.Location, Description: f.Description,
 				Fix: f.Fix, Reference: f.Reference, Status: model.StatusOpen, TimesSeen: 1,
@@ -484,7 +526,11 @@ func GetScanDelta(c *gin.Context) {
 // ── 发现（被跟踪实体）+ 分诊 ──────────────────────────────
 
 func ListFindings(c *gin.Context) {
-	q := store.GlobalDB.Model(&model.Finding{}).Order("CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 WHEN 'info' THEN 4 ELSE 5 END, cvss_score desc, id desc")
+	order := "priority desc, cvss_score desc, id desc" // 默认按合成优先级
+	if c.Query("sort") == "severity" {
+		order = "CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 WHEN 'info' THEN 4 ELSE 5 END, cvss_score desc, id desc"
+	}
+	q := store.GlobalDB.Model(&model.Finding{}).Order(order)
 	for _, f := range []string{"target_id", "status", "severity", "class", "engine"} {
 		if v := c.Query(f); v != "" {
 			q = q.Where(f+" = ?", v)
@@ -493,12 +539,44 @@ func ListFindings(c *gin.Context) {
 	if v := c.Query("fixable"); v != "" {
 		q = q.Where("fixable = ?", v == "true" || v == "1")
 	}
+	if c.Query("kev") == "true" {
+		q = q.Where("is_kev = ?", true)
+	}
 	if v := c.Query("q"); v != "" {
 		q = q.Where("title LIKE ? OR identifier LIKE ? OR package LIKE ?", "%"+v+"%", "%"+v+"%", "%"+v+"%")
 	}
 	var fs []model.Finding
 	q.Limit(2000).Find(&fs)
 	ok(c, fs)
+}
+
+// RefreshIntel 刷新 KEV 目录并对全部发现重算 KEV/EPSS/优先级
+func RefreshIntel(c *gin.Context) {
+	db := store.GlobalDB
+	kevN, kerr := intel.RefreshKEV(db)
+
+	var all []model.Finding
+	db.Find(&all)
+	cves := []string{}
+	for _, f := range all {
+		if strings.HasPrefix(f.Identifier, "CVE-") {
+			cves = append(cves, f.Identifier)
+		}
+	}
+	im := intel.Enrich(db, cves)
+	updated := 0
+	for _, f := range all {
+		it := im[strings.ToUpper(f.Identifier)]
+		pr := computePriority(f.CVSSScore, it.Percentile, it.IsKEV, f.Fixable, f.FirstSeen)
+		db.Model(&model.Finding{}).Where("id = ?", f.ID).Updates(map[string]interface{}{
+			"is_kev": it.IsKEV, "epss_score": it.Score, "epss_percentile": it.Percentile, "priority": pr})
+		updated++
+	}
+	msg := fmt.Sprintf("KEV 目录 %d 条，已对 %d 条发现重算情报与优先级", kevN, updated)
+	if kerr != nil {
+		msg = fmt.Sprintf("KEV 刷新失败(%v)，但已用现有缓存对 %d 条发现重算 EPSS/优先级", kerr, updated)
+	}
+	ok(c, gin.H{"kev_total": intel.KEVCount(db), "findings_updated": updated, "message": msg})
 }
 
 type triageReq struct {
@@ -593,7 +671,7 @@ func GetStats(c *gin.Context) {
 		Risk, MaxCVSS        float64
 	}
 	per := map[uint]*agg{}
-	var fixableOpen int64
+	var fixableOpen, kevOpen int64
 	penalty := 0.0
 	for _, f := range open {
 		severity[f.Severity]++
@@ -602,6 +680,9 @@ func GetStats(c *gin.Context) {
 		}
 		if f.Fixable {
 			fixableOpen++
+		}
+		if f.IsKEV {
+			kevOpen++
 		}
 		w := weight[f.Severity]
 		if w == 0 {
@@ -669,7 +750,7 @@ func GetStats(c *gin.Context) {
 
 	ok(c, gin.H{"targets": targets, "jobs": jobs, "running": running,
 		"status": status, "severity": severity, "class": class,
-		"open_total": status[model.StatusOpen], "fixable_open": fixableOpen,
+		"open_total": status[model.StatusOpen], "fixable_open": fixableOpen, "kev_open": kevOpen,
 		"posture": posture, "top_targets": tops, "trend": trend})
 }
 

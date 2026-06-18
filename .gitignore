@@ -3,6 +3,7 @@ backend/argus-server.exe
 backend/*.exe
 backend/*.exe~
 backend/argus.db
+backend/kev.json
 backend/*.log
 
 # Frontend

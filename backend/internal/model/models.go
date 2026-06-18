@@ -74,6 +74,10 @@ type Finding struct {
 	Severity         string     `gorm:"size:20;index" json:"severity"`
 	CVSSScore        float64    `gorm:"index" json:"cvss_score"`
 	CVSSVector       string     `gorm:"size:120" json:"cvss_vector"`
+	IsKEV            bool       `gorm:"index" json:"is_kev"`           // CISA 已知在野利用
+	EPSSScore        float64    `json:"epss_score"`                    // 利用概率 0-1
+	EPSSPercentile   float64    `json:"epss_percentile"`               // 百分位 0-1
+	Priority         float64    `gorm:"index" json:"priority"`         // 合成优先级 0-1000
 	Title            string     `gorm:"size:400" json:"title"`
 	Identifier       string     `gorm:"size:120;index" json:"identifier"`
 	Package          string     `gorm:"size:200" json:"package"`
@@ -108,4 +112,20 @@ type Setting struct {
 	Key       string    `gorm:"primaryKey;size:100" json:"key"`
 	Value     string    `gorm:"type:text" json:"value"`
 	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// KEVEntry CISA 已知被利用漏洞目录缓存
+type KEVEntry struct {
+	CVEID     string    `gorm:"primaryKey;size:40" json:"cve_id"`
+	DateAdded string    `gorm:"size:20" json:"date_added"`
+	Name      string    `gorm:"size:300" json:"name"`
+	FetchedAt time.Time `json:"fetched_at"`
+}
+
+// EPSSEntry FIRST EPSS 利用概率缓存
+type EPSSEntry struct {
+	CVEID      string    `gorm:"primaryKey;size:40" json:"cve_id"`
+	Score      float64   `json:"score"`
+	Percentile float64   `json:"percentile"`
+	FetchedAt  time.Time `json:"fetched_at"`
 }
