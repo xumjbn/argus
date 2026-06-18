@@ -2,11 +2,29 @@ package main
 
 import (
 	"log"
+	"os"
+	"strings"
 
 	"argus/internal/handler"
+	"argus/internal/model"
 	"argus/internal/store"
 	"github.com/gin-gonic/gin"
 )
+
+// applyTrivyDBMirror 把「设置」里的 Trivy 漏洞库镜像注入进程环境，
+// 使后端启动后无需手动设 env，trivy 子进程即用可达镜像（规避 ghcr.io 被墙）。
+func applyTrivyDBMirror() {
+	var s model.Setting
+	if err := store.GlobalDB.First(&s, "key = ?", "trivy_db_repository").Error; err != nil || s.Value == "" {
+		return
+	}
+	if os.Getenv("TRIVY_DB_REPOSITORY") == "" {
+		os.Setenv("TRIVY_DB_REPOSITORY", s.Value)
+	}
+	if os.Getenv("TRIVY_JAVA_DB_REPOSITORY") == "" {
+		os.Setenv("TRIVY_JAVA_DB_REPOSITORY", strings.ReplaceAll(s.Value, "trivy-db", "trivy-java-db"))
+	}
+}
 
 func cors() gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -28,6 +46,7 @@ func cors() gin.HandlerFunc {
 
 func main() {
 	store.InitDB()
+	applyTrivyDBMirror()
 
 	r := gin.Default()
 	r.Use(cors())

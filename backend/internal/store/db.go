@@ -39,6 +39,8 @@ func seedDefaults(db *gorm.DB) {
 		"kubeconfig":     "", // 留空使用默认 ~/.kube/config
 		"max_concurrent": "2",
 		"openvas_url":    "", // Greenbone GVMD/GMP 端点（留空表示未配置）
+		// Trivy 漏洞库镜像：默认 ghcr.io 在部分网络被墙，改用 AWS ECR 公共镜像（可在设置中改回或换源）
+		"trivy_db_repository": "public.ecr.aws/aquasecurity/trivy-db",
 	}
 	for k, v := range defaults {
 		var n int64
