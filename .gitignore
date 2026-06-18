@@ -1,0 +1,15 @@
+# Backend
+backend/argus-server.exe
+backend/*.exe
+backend/*.exe~
+backend/argus.db
+backend/*.log
+
+# Frontend
+frontend/node_modules
+frontend/dist
+frontend/*.local
+
+# Tooling / OS
+.DS_Store
+*.tmp
